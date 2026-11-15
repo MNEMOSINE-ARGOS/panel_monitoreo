@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
-import { validateUserCredentials, getMediaRecordsFromSheets, getUsersFromSheets } from './services/googleSheets.js';
+import { getMediaRecordsFromSheets } from './services/googleSheets.js';
 import {
   getPostgresDiagnostics,
   getPostgresRecords,
@@ -14,6 +14,35 @@ import {
   runWithFuente,
 } from './services/postgres.js';
 import { getComparativoActores } from './services/comparativo.js';
+import {
+  requiereSesion,
+  aplicarAlcance,
+  soloAdmin,
+  tieneAlcance,
+  faltaSecreto,
+  crearToken,
+  ponerCookieSesion,
+  borrarCookieSesion,
+  invalidarCacheUsuario,
+} from './services/auth.js';
+import {
+  verificarCredenciales,
+  registrarAcceso,
+  listarUsuarios,
+  buscarPorId,
+  crearUsuario,
+  actualizarUsuario,
+  eliminarUsuario,
+  contarAdminsActivos,
+  passwordCoincide,
+  obtenerTerritorios,
+  validarPassword,
+  esCorreoValido,
+  esRol,
+  normalizarUsuario,
+  normalizarTerritorios,
+  type CambiosUsuario,
+} from './services/usuarios.js';
 
 const app = express();
 
@@ -46,12 +75,17 @@ app.use((req, res, next) => {
     req.url.startsWith('/health') ||
     req.url.startsWith('/architecture') ||
     req.url.startsWith('/auth') ||
-    req.url.startsWith('/users')
+    req.url.startsWith('/usuarios')
   )) {
     req.url = '/api' + req.url;
   }
   next();
 });
+
+// Every /api route requires a valid session except login, logout, health and the public comparativo.
+// Then the user's territorial scope rewrites ?estados= / ?municipios= of every data query.
+app.use(requiereSesion);
+app.use(aplicarAlcance);
 
 // Helper to parse query array parameters
 function parseArrayParam(val: any): string[] {
@@ -59,13 +93,6 @@ function parseArrayParam(val: any): string[] {
   if (Array.isArray(val)) return val.map(String);
   return String(val).split(',').map(s => s.trim()).filter(Boolean);
 }
-
-// In-memory server-side session store & demo data
-const DEMO_USERS = [
-  { id: 'usr-1', usuario: 'admin@mediamonitor.com', password: 'admin123', nombre: 'Roberto Morales', rol: 'admin' },
-  { id: 'usr-2', usuario: 'analista@mediamonitor.com', password: 'analista123', nombre: 'Claudia Vega', rol: 'analista' },
-  { id: 'usr-3', usuario: 'director@corporativo.com', password: 'director123', nombre: 'Alejandro Garza', rol: 'lector' }
-];
 
 // Health endpoint
 app.get('/api/health', (req, res) => {
@@ -80,57 +107,193 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// Authentication endpoint - strictly verifies user and password against Google Sheets USERS table
+// ==========================================
+// SESIÓN
+// ==========================================
+
 app.post('/api/auth/login', async (req, res) => {
-  const { usuario, password } = req.body;
+  const usuario = normalizarUsuario(req.body?.usuario);
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
   if (!usuario || !password) {
     return res.status(400).json({ error: 'Usuario y contraseña requeridos' });
   }
-
-  const cleanUser = String(usuario).trim();
-  const cleanPass = String(password).trim();
+  if (faltaSecreto()) {
+    return res.status(500).json({ error: 'Falta la variable AUTH_SECRET en el servidor' });
+  }
 
   try {
-    // 1. Validar contra la pestaña 'USERS' de Google Sheets
-    const sheetUser = await validateUserCredentials(cleanUser, cleanPass);
-
-    if (sheetUser) {
-      const token = `mmsess_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-      const { password: _, ...userSafe } = sheetUser;
-      return res.json({
-        success: true,
-        token,
-        user: userSafe,
-        expiresAt: Date.now() + 86400000 // 24 horas
-      });
+    const u = await verificarCredenciales(usuario, password);
+    if (!u) return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
+    if (!u.activo) {
+      return res.status(403).json({ error: 'Tu usuario está inactivo. Pide a un administrador que lo active.' });
     }
-
-    // 2. Fallback de contingencia a usuarios locales si aplica
-    const fallbackUser = DEMO_USERS.find(
-      u => u.usuario.toLowerCase() === cleanUser.toLowerCase() && u.password === cleanPass
-    );
-
-    if (fallbackUser) {
-      const token = `mmsess_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-      const { password: _, ...userSafe } = fallbackUser;
-      return res.json({
-        success: true,
-        token,
-        user: { ...userSafe, status: 'activo' },
-        expiresAt: Date.now() + 86400000
-      });
-    }
-
-    return res.status(401).json({
-      error: 'Credenciales inválidas o cuenta no activa en el sistema.'
+    await registrarAcceso(u.id);
+    invalidarCacheUsuario(u.usuario);
+    ponerCookieSesion(req, res, crearToken(u));
+    return res.json({
+      success: true,
+      user: { usuario: u.usuario, nombre: u.nombre, rol: u.rol, estados: u.estados, municipios: u.municipios },
     });
-  } catch (authErr) {
-    console.error('Error en autenticación:', authErr);
-    return res.status(500).json({
-      error: 'Error interno en el servidor de autenticación.'
-    });
+  } catch (err) {
+    console.error('Error en autenticación:', err);
+    return res.status(500).json({ error: 'Error interno en el servidor de autenticación.' });
   }
 });
+
+app.post('/api/auth/logout', (req, res) => {
+  borrarCookieSesion(req, res);
+  res.json({ success: true });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const s = req.sesion!;
+  res.json({ usuario: s.usuario, nombre: s.nombre, rol: s.rol, estados: s.estados, municipios: s.municipios });
+});
+
+// Cambiar MI contraseña (pide la actual)
+app.post('/api/auth/password', async (req, res) => {
+  try {
+    const s = req.sesion!;
+    const actual = typeof req.body?.actual === 'string' ? req.body.actual : '';
+    const nueva = req.body?.nueva;
+    if (!(await passwordCoincide(s.id, actual))) {
+      return res.status(400).json({ error: 'La contraseña actual no es correcta.' });
+    }
+    const error = validarPassword(nueva);
+    if (error) return res.status(400).json({ error });
+    await actualizarUsuario(s.id, { password: nueva });
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Error al cambiar contraseña:', err);
+    res.status(500).json({ error: 'No se pudo cambiar la contraseña.' });
+  }
+});
+
+// ==========================================
+// ADMINISTRACIÓN DE USUARIOS (solo admin)
+// ==========================================
+
+app.get('/api/usuarios', soloAdmin, async (req, res) => {
+  try {
+    res.json({ yo: req.sesion!.usuario, usuarios: await listarUsuarios() });
+  } catch (err) {
+    console.error('Error al listar usuarios:', err);
+    res.status(500).json({ error: 'No se pudieron consultar los usuarios.' });
+  }
+});
+
+app.get('/api/usuarios/territorios', soloAdmin, async (_req, res) => {
+  try {
+    res.json(await obtenerTerritorios());
+  } catch (err) {
+    console.error('Error al consultar territorios:', err);
+    res.status(500).json({ error: 'No se pudieron consultar los estados y municipios.' });
+  }
+});
+
+app.post('/api/usuarios', soloAdmin, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const usuario = normalizarUsuario(b.usuario);
+    const nombre = String(b.nombre ?? '').trim();
+    if (!esCorreoValido(usuario)) return res.status(400).json({ error: 'El usuario debe ser un correo válido.' });
+    if (!nombre) return res.status(400).json({ error: 'El nombre es obligatorio.' });
+    const errorPassword = validarPassword(b.password);
+    if (errorPassword) return res.status(400).json({ error: errorPassword });
+    const rol = b.rol ?? 'lector';
+    if (!esRol(rol)) return res.status(400).json({ error: 'Rol no válido.' });
+
+    const creado = await crearUsuario({
+      usuario,
+      nombre,
+      password: b.password,
+      rol,
+      activo: b.activo === undefined ? true : Boolean(b.activo),
+      estados: normalizarTerritorios(b.estados),
+      municipios: normalizarTerritorios(b.municipios),
+      creadoPor: req.sesion!.usuario,
+    });
+    if (!creado) return res.status(409).json({ error: 'Ya existe un usuario con ese correo.' });
+    res.status(201).json({ success: true, usuario: creado });
+  } catch (err) {
+    console.error('Error al crear usuario:', err);
+    res.status(500).json({ error: 'No se pudo crear el usuario.' });
+  }
+});
+
+app.patch('/api/usuarios/:id', soloAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'Identificador no válido.' });
+    const actual = await buscarPorId(id);
+    if (!actual) return res.status(404).json({ error: 'El usuario no existe.' });
+
+    const b = req.body || {};
+    const cambios: CambiosUsuario = {};
+    if (b.nombre !== undefined) {
+      const nombre = String(b.nombre).trim();
+      if (!nombre) return res.status(400).json({ error: 'El nombre es obligatorio.' });
+      cambios.nombre = nombre;
+    }
+    if (b.rol !== undefined) {
+      if (!esRol(b.rol)) return res.status(400).json({ error: 'Rol no válido.' });
+      cambios.rol = b.rol;
+    }
+    if (b.activo !== undefined) cambios.activo = Boolean(b.activo);
+    if (b.estados !== undefined) cambios.estados = normalizarTerritorios(b.estados);
+    if (b.municipios !== undefined) cambios.municipios = normalizarTerritorios(b.municipios);
+    if (b.password !== undefined) {
+      const errorPassword = validarPassword(b.password);
+      if (errorPassword) return res.status(400).json({ error: errorPassword });
+      cambios.password = b.password;
+    }
+
+    const esYo = actual.id === req.sesion!.id;
+    if (esYo && cambios.activo === false) {
+      return res.status(400).json({ error: 'No puedes desactivarte a ti mismo.' });
+    }
+    if (esYo && cambios.rol !== undefined && cambios.rol !== 'admin') {
+      return res.status(400).json({ error: 'No puedes quitarte el rol de administrador.' });
+    }
+    const dejaDeSerAdminActivo =
+      actual.rol === 'admin' && actual.activo &&
+      (cambios.activo === false || (cambios.rol !== undefined && cambios.rol !== 'admin'));
+    if (dejaDeSerAdminActivo && (await contarAdminsActivos(actual.id)) === 0) {
+      return res.status(400).json({ error: 'Debe quedar al menos un administrador activo.' });
+    }
+
+    const actualizado = await actualizarUsuario(id, cambios);
+    invalidarCacheUsuario(actual.usuario);
+    res.json({ success: true, usuario: actualizado });
+  } catch (err) {
+    console.error('Error al actualizar usuario:', err);
+    res.status(500).json({ error: 'No se pudo actualizar el usuario.' });
+  }
+});
+
+app.delete('/api/usuarios/:id', soloAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: 'Identificador no válido.' });
+    const actual = await buscarPorId(id);
+    if (!actual) return res.status(404).json({ error: 'El usuario no existe.' });
+    if (actual.id === req.sesion!.id) {
+      return res.status(400).json({ error: 'No puedes eliminarte a ti mismo.' });
+    }
+    if (actual.rol === 'admin' && actual.activo && (await contarAdminsActivos(actual.id)) === 0) {
+      return res.status(400).json({ error: 'Debe quedar al menos un administrador activo.' });
+    }
+    await eliminarUsuario(id);
+    invalidarCacheUsuario(actual.usuario);
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Error al eliminar usuario:', err);
+    res.status(500).json({ error: 'No se pudo eliminar el usuario.' });
+  }
+});
+
+// Users with a territorial scope never get data from a source that ignores it (Google Sheets fallback).
+const MSG_SIN_RESPALDO = 'La base de datos no respondió y no hay respaldo disponible para tu alcance territorial.';
 
 // Unified media records endpoint: Supports PostgreSQL (Fase 2) and Google Sheets (Fase 1 fallback)
 app.get('/api/records', async (req, res) => {
@@ -139,6 +302,7 @@ app.get('/api/records', async (req, res) => {
 
   // If explicit source is sheets, or if postgres is not available
   if (source === 'sheets') {
+    if (tieneAlcance(req.sesion)) return res.status(503).json({ error: MSG_SIN_RESPALDO });
     try {
       const records = await getMediaRecordsFromSheets(forceRefresh);
       return res.json({
@@ -157,7 +321,12 @@ app.get('/api/records', async (req, res) => {
   try {
     const limit = parseInt(req.query.limit as string, 10) || 3000;
     const offset = parseInt(req.query.offset as string, 10) || 0;
-    const pgResult = await getPostgresRecords({ limit, offset });
+    const pgResult = await getPostgresRecords({
+      limit,
+      offset,
+      estados: parseArrayParam(req.query.estados),
+      municipios: parseArrayParam(req.query.municipios),
+    });
     return res.json({
       success: true,
       source: 'PostgreSQL 16+ (monitoreo • Fase 2)',
@@ -168,6 +337,7 @@ app.get('/api/records', async (req, res) => {
     });
   } catch (pgError: any) {
     console.warn('PostgreSQL query notice, falling back to Sheets:', pgError);
+    if (tieneAlcance(req.sesion)) return res.status(503).json({ error: MSG_SIN_RESPALDO });
     try {
       const records = await getMediaRecordsFromSheets(forceRefresh);
       return res.json({
@@ -185,27 +355,6 @@ app.get('/api/records', async (req, res) => {
         details: String(sheetsError)
       });
     }
-  }
-});
-
-// Get users from USERS!A2:L
-app.get('/api/users', async (req, res) => {
-  try {
-    const forceRefresh = req.query.refresh === 'true';
-    const users = await getUsersFromSheets(forceRefresh);
-    // Sanitize passwords before returning
-    const safeUsers = users.map(({ password: _, ...rest }) => rest);
-    res.json({
-      success: true,
-      count: safeUsers.length,
-      users: safeUsers
-    });
-  } catch (error) {
-    console.error('Error fetching users endpoint:', error);
-    res.status(500).json({
-      error: 'Error al consultar la pestaña USERS de Google Sheets',
-      details: String(error)
-    });
   }
 });
 
@@ -260,7 +409,10 @@ app.get(['/api/postgres/health', '/api/postgres/diagnostics', '/postgres/health'
 app.get(['/api/postgres/records/details', '/postgres/records/details'], async (req, res) => {
   try {
     const ids = parseArrayParam(req.query.ids);
-    const details = await getPostgresRecordDetails(ids);
+    const details = await getPostgresRecordDetails(ids, {
+      estados: parseArrayParam(req.query.estados),
+      municipios: parseArrayParam(req.query.municipios),
+    });
     res.set('Cache-Control', 'private, max-age=300');
     res.json({ success: true, details });
   } catch (error: any) {
@@ -318,6 +470,7 @@ app.get(['/api/postgres/records', '/postgres/records'], async (req, res) => {
     });
   } catch (error: any) {
     console.warn('Error in /api/postgres/records, attempting fallback to Sheets:', error?.message);
+    if (tieneAlcance(req.sesion)) return res.status(503).json({ error: MSG_SIN_RESPALDO });
     try {
       const all = await getMediaRecordsFromSheets();
       let filtered = [...all];
@@ -409,6 +562,7 @@ app.get('/api/postgres/stats', async (req, res) => {
     });
   } catch (error: any) {
     console.warn('Error in /api/postgres/stats, attempting fallback:', error?.message);
+    if (tieneAlcance(req.sesion)) return res.status(503).json({ error: MSG_SIN_RESPALDO });
     try {
       const all = await getMediaRecordsFromSheets();
       const pos = all.filter(r => r.calificacion === 'Positiva').length;
@@ -479,6 +633,17 @@ app.get('/api/postgres/filters', async (req, res) => {
       temas,
       reporteros
     });
+    // A limited user only sees the estados / municipios assigned to them. The estados list is computed
+    // without the estados filter (and municipios without municipios), so restrict them here as well.
+    const sesion = req.sesion;
+    if (sesion && sesion.estados.length > 0) {
+      const permitidos = new Set(sesion.estados.map(e => e.toUpperCase()));
+      filters.estados = filters.estados.filter(e => permitidos.has(String(e.name).trim().toUpperCase()));
+    }
+    if (sesion && sesion.municipios.length > 0) {
+      const permitidos = new Set(sesion.municipios.map(m => m.toUpperCase()));
+      filters.municipios = filters.municipios.filter(m => permitidos.has(String(m.name).trim().toUpperCase()));
+    }
     res.json({
       success: true,
       engine: 'PostgreSQL 16+',

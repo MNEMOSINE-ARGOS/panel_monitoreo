@@ -10,6 +10,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { LoginPage } from './components/LoginPage';
 import { Navbar, MainNavView } from './components/Navbar';
 import { ComparativoLinkBuilder } from './components/ComparativoLinkBuilder';
+import { UsuariosAdmin } from './components/UsuariosAdmin';
 import { Sidebar } from './components/Sidebar';
 import { FilterBar } from './components/FilterBar';
 import { StatusToast } from './components/StatusToast';
@@ -54,7 +55,7 @@ const getInitial90DaysRange = () => {
 };
 
 const DashboardContent: React.FC = () => {
-  const { isAuthenticated, isLoading: authLoading } = useAuth();
+  const { user, isAuthenticated, isLoading: authLoading } = useAuth();
 
   // Navigation View State: 'monitor' | 'actores' | 'medios' | 'temas'
   const [activeView, setActiveView] = useState<MainNavView>('monitor');
@@ -826,6 +827,8 @@ const DashboardContent: React.FC = () => {
           </>
         ) : activeView === 'enlace' ? (
           <ComparativoLinkBuilder availableActores={availableActores} />
+        ) : activeView === 'usuarios' ? (
+          user?.rol === 'admin' ? <UsuariosAdmin /> : null
         ) : (
           /* Specialized Perspective Reading View */
           <div className="space-y-6">
@@ -867,7 +870,7 @@ const DashboardContent: React.FC = () => {
               referrerPolicy="no-referrer"
             />
             <span>
-              Media Monitoring & Reputation BI &copy; {new Date().getFullYear()} &mdash; Base de datos PostgreSQL conectada
+              Media Monitoring & Reputation BI &copy; {new Date().getFullYear()}
             </span>
           </div>
 

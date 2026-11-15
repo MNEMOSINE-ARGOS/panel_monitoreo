@@ -3,14 +3,13 @@
  * Arquitectura desacoplada: Fase 1 (Google Sheets API) -> Fase 2 (PostgreSQL)
  */
 
-import { User, MediaRecord, UserRole, UserStatus, Calificacion } from '../types/index.js';
+import { MediaRecord, Calificacion } from '../types/index.js';
 
 const SHEET_ID = process.env.GOOGLE_SHEET_ID || '18GrnU-Q1Ci44zuiMj2fxjW169mHnKlrIRlfB-8PcPI0';
 const CLIENT_EMAIL = process.env.GOOGLE_CLIENT_EMAIL || '';
 const PRIVATE_KEY = (process.env.GOOGLE_PRIVATE_KEY || '').replace(/\\n/g, '\n');
 
 // In-memory cache para mitigar límites de cuota (Rate Limiting de Google)
-let cachedUsers: { data: User[]; timestamp: number } | null = null;
 let cachedRecords: { data: MediaRecord[]; timestamp: number } | null = null;
 const CACHE_TTL_MS = 60 * 1000; // 60 segundos de caché en memoria
 
@@ -103,168 +102,6 @@ function parseCalificacion(raw: string | undefined): Calificacion {
   if (val.includes('POS') || val === '1' || val === '+1' || val.includes('BUEN')) return 'Positiva';
   if (val.includes('NEG') || val === '-1' || val.includes('MAL')) return 'Negativa';
   return 'Neutral';
-}
-
-/**
- * 1. Extrae y transforma las filas de la pestaña 'USERS'
- * Mapeo estricto de columnas:
- * Col A: id_
- * Col B: usuario
- * Col C: Password
- * Col D: Nombre
- * Col E: Rol
- * Col F: Status
- * Col G: email_alterno
- * Col H: Departamento
- * Col I: fecha_creacion
- * Col J: ultimo_acceso
- * Col K: [IGNORADA - Vacía]
- * Col L: Id (Identificador único global del usuario)
- */
-export async function getUsersFromSheets(forceRefresh = false): Promise<User[]> {
-  const now = Date.now();
-  if (!forceRefresh && cachedUsers && now - cachedUsers.timestamp < CACHE_TTL_MS) {
-    return cachedUsers.data;
-  }
-
-  const token = await getGoogleAuthToken();
-
-  // Intento 1: Google Sheets REST API v4 oficial con Service Account
-  if (token) {
-    try {
-      const url = `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/USERS!A2:L`;
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
-      if (res.ok) {
-        const json = await res.json();
-        const rows: string[][] = json.values || [];
-        const users = rows
-          .map((row) => {
-            const rawStatus = (row[5] || 'activo').toLowerCase().trim();
-            const status: UserStatus =
-              rawStatus === 'inactivo' || rawStatus === 'bloqueado' ? rawStatus : 'activo';
-
-            return {
-              id: (row[11] || row[0] || '').trim(), // Columna L: 'Id' global
-              id_: (row[0] || '').trim(),           // Columna A: 'id_'
-              usuario: (row[1] || '').trim(),       // Columna B: 'usuario'
-              password: (row[2] || '').trim(),      // Columna C: 'Password'
-              nombre: (row[3] || row[1] || 'Usuario').trim(), // Columna D: 'Nombre'
-              rol: ((row[4] || 'analista').toLowerCase().trim() as UserRole), // Columna E: 'Rol'
-              status,                               // Columna F: 'Status'
-              email_alterno: row[6]?.trim() || undefined,
-              departamento: row[7]?.trim() || undefined,
-              fecha_creacion: row[8]?.trim() || undefined,
-              ultimo_acceso: row[9]?.trim() || undefined,
-            };
-          })
-          .filter((u) => u.usuario && u.id);
-
-        cachedUsers = { data: users, timestamp: now };
-        return users;
-      }
-    } catch (apiErr) {
-      console.warn('Google Sheets API v4 fetch failed for USERS, using resilient fallback:', apiErr);
-    }
-  }
-
-  // Intento 2: Export CSV con soporte de cuotas (GVIZ API)
-  try {
-    const csvUrl = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=USERS`;
-    const res = await fetch(csvUrl);
-    if (!res.ok) {
-      throw new Error(`Google Sheets responded with HTTP status ${res.status}`);
-    }
-
-    const text = await res.text();
-    const lines = text.split('\n').filter((l) => l.trim().length > 0);
-    if (lines.length <= 1) return [];
-
-    const users: User[] = [];
-    for (let i = 1; i < lines.length; i++) {
-      const cols = parseCsvRow(lines[i]);
-      if (!cols[1]) continue;
-
-      const rawStatus = (cols[5] || 'activo').toLowerCase().trim();
-      const status: UserStatus =
-        rawStatus === 'inactivo' || rawStatus === 'bloqueado' ? rawStatus : 'activo';
-
-      // Columna L (índice 11) almacena el Id global
-      const globalId = (cols[11] || cols[0] || `usr-${i}`).trim();
-
-      users.push({
-        id: globalId,
-        id_: (cols[0] || `usr-${i}`).trim(),
-        usuario: cols[1].trim(),
-        password: cols[2]?.trim() || '',
-        nombre: (cols[3] || cols[1]).trim(),
-        rol: ((cols[4] || 'analista').toLowerCase().trim() as UserRole),
-        status,
-        email_alterno: cols[6]?.trim() || undefined,
-        departamento: cols[7]?.trim() || undefined,
-        fecha_creacion: cols[8]?.trim() || undefined,
-        ultimo_acceso: cols[9]?.trim() || undefined,
-      });
-    }
-
-    cachedUsers = { data: users, timestamp: now };
-    return users;
-  } catch (error) {
-    console.error('Error fetching users from Google Sheets:', error);
-    if (cachedUsers?.data) return cachedUsers.data;
-    throw error;
-  }
-}
-
-/**
- * 2. Valida credenciales contra la pestaña 'USERS'
- * Reglas de negocio:
- * - Búsqueda insensible a mayúsculas para el nombre de usuario
- * - Comparación de contraseña
- * - Restricción estricta de cuenta: Status debe ser exactamente 'activo'
- * - Retorna el objeto User completo con su 'Id' de la Columna L, o null si falla
- */
-export async function validateUserCredentials(
-  usuario: string,
-  password: string
-): Promise<User | null> {
-  if (!usuario || !password) {
-    return null;
-  }
-
-  const normalizedUser = usuario.trim().toLowerCase();
-  const cleanPassword = password.trim();
-
-  try {
-    const users = await getUsersFromSheets();
-
-    const targetUser = users.find(
-      (u) => u.usuario.trim().toLowerCase() === normalizedUser
-    );
-
-    if (!targetUser) {
-      return null;
-    }
-
-    // Validación de contraseña
-    if (targetUser.password !== cleanPassword) {
-      return null;
-    }
-
-    // Regla de Exclusividad: Solo usuarios con Status 'activo' pueden iniciar sesión
-    if (targetUser.status !== 'activo') {
-      console.warn(`Intento de acceso denegado para usuario '${usuario}': Cuenta con estatus '${targetUser.status}'.`);
-      return null;
-    }
-
-    // Éxito: Retorna el usuario completo (incluyendo Columna L 'id')
-    return targetUser;
-  } catch (err) {
-    console.error('Error en validación de credenciales:', err);
-    return null;
-  }
 }
 
 /**
@@ -395,19 +232,9 @@ export async function getMediaRecordsFromSheets(forceRefresh = false): Promise<M
  * 4. Interfaz desacoplada (Repository Pattern)
  * Para migrar a PostgreSQL en Fase 2 sin alterar ninguna vista o controlador
  */
-export interface IAuthService {
-  getUsers(): Promise<User[]>;
-  validateCredentials(usuario: string, password: string): Promise<User | null>;
-}
-
 export interface IMediaService {
   getRecords(): Promise<MediaRecord[]>;
 }
-
-export const googleSheetsAuthService: IAuthService = {
-  getUsers: getUsersFromSheets,
-  validateCredentials: validateUserCredentials,
-};
 
 export const googleSheetsMediaService: IMediaService = {
   getRecords: getMediaRecordsFromSheets,

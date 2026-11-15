@@ -3,7 +3,7 @@ import { useTheme } from '../context/ThemeContext';
 import ArgosLogo from './ArgosLogo';
 import { Sun, Moon, Menu } from 'lucide-react';
 
-export type MainNavView = 'monitor' | 'actores' | 'medios' | 'temas' | 'enlace';
+export type MainNavView = 'monitor' | 'actores' | 'medios' | 'temas' | 'enlace' | 'usuarios';
 
 interface NavbarProps {
   activeView: MainNavView;
@@ -17,6 +17,7 @@ const VIEW_TITLES: Record<MainNavView, string> = {
   medios: 'Medios de comunicación',
   temas: 'Temas y agenda pública',
   enlace: 'Enlace Comparativo',
+  usuarios: 'Usuarios',
 };
 
 const ghostButton =

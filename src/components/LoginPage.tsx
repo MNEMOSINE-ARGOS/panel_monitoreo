@@ -8,26 +8,22 @@ import {
   ArrowRight,
   Moon,
   Sun,
-  AlertCircle,
-  KeyRound
+  AlertCircle
 } from 'lucide-react';
 
 export const LoginPage: React.FC = () => {
-  const { login, error, isLoading, clearError } = useAuth();
+  const { login, error } = useAuth();
   const { theme, toggleTheme } = useTheme();
 
-  const [usuario, setUsuario] = useState('admin@mediamonitor.com');
-  const [password, setPassword] = useState('admin123');
+  const [usuario, setUsuario] = useState('');
+  const [password, setPassword] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await login(usuario, password);
-  };
-
-  const handleSelectPreset = (userEmail: string, pass: string) => {
-    setUsuario(userEmail);
-    setPassword(pass);
-    clearError();
+    setIsLoading(true);
+    const ok = await login(usuario, password);
+    if (!ok) setIsLoading(false);
   };
 
   return (
@@ -111,12 +107,14 @@ export const LoginPage: React.FC = () => {
                     <User className="w-4 h-4" />
                   </div>
                   <input
-                    type="text"
+                    type="email"
                     id="input-login-usuario"
+                    name="username"
+                    autoComplete="username"
                     required
                     value={usuario}
                     onChange={(e) => setUsuario(e.target.value)}
-                    placeholder="usuario@mediamonitor.com"
+                    placeholder="correo@dominio.com"
                     className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/90 dark:bg-slate-800/60 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500/50 focus:border-cyan-500 text-sm transition-all"
                   />
                 </div>
@@ -133,6 +131,8 @@ export const LoginPage: React.FC = () => {
                   <input
                     type="password"
                     id="input-login-password"
+                    name="password"
+                    autoComplete="current-password"
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -161,72 +161,6 @@ export const LoginPage: React.FC = () => {
                 )}
               </button>
             </form>
-
-            {/* Quick Access Presets */}
-            <div className="mt-8 pt-6 border-t border-slate-200 dark:border-slate-800">
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-xs font-semibold text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
-                  Usuarios de Prueba
-                </span>
-                <span className="text-[11px] text-cyan-700 dark:text-cyan-400/80 bg-cyan-100 dark:bg-cyan-950/60 border border-cyan-200 dark:border-cyan-800/40 px-2 py-0.5 rounded-full font-medium">
-                  1-Click Demo
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  id="btn-preset-admin"
-                  onClick={() => handleSelectPreset('admin@mediamonitor.com', 'admin123')}
-                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                    usuario === 'admin@mediamonitor.com'
-                      ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-950/40 text-cyan-950 dark:text-cyan-200 ring-1 ring-cyan-500/30'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  <div className="text-xs font-bold truncate">Admin General</div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">admin123</div>
-                  <div className="mt-1 text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 dark:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 font-semibold w-fit">
-                    admin
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  id="btn-preset-analista"
-                  onClick={() => handleSelectPreset('analista@mediamonitor.com', 'analista123')}
-                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                    usuario === 'analista@mediamonitor.com'
-                      ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200 ring-1 ring-emerald-500/30'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  <div className="text-xs font-bold truncate">Claudia Vega</div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">analista123</div>
-                  <div className="mt-1 text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-semibold w-fit">
-                    analista
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  id="btn-preset-director"
-                  onClick={() => handleSelectPreset('director@corporativo.com', 'director123')}
-                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                    usuario === 'director@corporativo.com'
-                      ? 'border-purple-500 bg-purple-50 dark:bg-purple-950/40 text-purple-950 dark:text-purple-200 ring-1 ring-purple-500/30'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  <div className="text-xs font-bold truncate">Alejandro Garza</div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">director123</div>
-                  <div className="mt-1 text-[10px] uppercase font-mono px-1.5 py-0.5 rounded bg-purple-500/15 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300 font-semibold w-fit">
-                    lector
-                  </div>
-                </button>
-              </div>
-            </div>
           </div>
         </div>
       </motion.div>

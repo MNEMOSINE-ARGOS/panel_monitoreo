@@ -1,31 +1,4 @@
-import { MediaRecord, UserRecord } from '../types';
-
-export const INITIAL_USERS: UserRecord[] = [
-  {
-    id: 'usr-1',
-    usuario: 'admin@mediamonitor.com',
-    password: 'admin123',
-    nombre: 'Roberto Morales',
-    rol: 'admin',
-    avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80'
-  },
-  {
-    id: 'usr-2',
-    usuario: 'analista@mediamonitor.com',
-    password: 'analista123',
-    nombre: 'Claudia Vega',
-    rol: 'analista',
-    avatar: 'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=120&auto=format&fit=crop&q=80'
-  },
-  {
-    id: 'usr-3',
-    usuario: 'director@corporativo.com',
-    password: 'director123',
-    nombre: 'Alejandro Garza',
-    rol: 'lector',
-    avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=120&auto=format&fit=crop&q=80'
-  }
-];
+import { MediaRecord } from '../types';
 
 export const INITIAL_RECORDS: MediaRecord[] = [
   {

@@ -170,6 +170,13 @@ export function getPostgresPool(forceSsl?: boolean | { rejectUnauthorized: boole
   return pool;
 }
 
+/** Closes the shared pool (used by command-line scripts so the process can exit). */
+export async function closePostgresPool(): Promise<void> {
+  const p = pool;
+  pool = null;
+  if (p) await p.end();
+}
+
 /**
  * STRICT READ-ONLY QUERY ENFORCER WITH AUTO-ADAPTIVE SSL AND DB RECOVERY
  * Guarantees at application level that no write, update, delete or DDL operations
@@ -201,6 +208,15 @@ export async function executeReadOnlyQuery<T = any>(sql: string, params: any[] =
     }
   }
 
+  return queryWithRecovery<T>(sql, params);
+}
+
+/**
+ * Runs a query on the shared pool with the SSL / database-name auto-recovery below.
+ * Not exported: data reads go through executeReadOnlyQuery (SELECT-only lock) and the
+ * user table goes through executeUserTableQuery (app_usuario only).
+ */
+async function queryWithRecovery<T = any>(sql: string, params: any[] = []): Promise<T[]> {
   const meta = getCleanDatabaseUrl();
 
   try {
@@ -238,6 +254,22 @@ export async function executeReadOnlyQuery<T = any>(sql: string, params: any[] =
 
     throw err;
   }
+}
+
+/**
+ * Writable access restricted to the users table (app_usuario). Data tables keep the strict
+ * SELECT-only lock of executeReadOnlyQuery; this helper refuses any statement that does not
+ * reference app_usuario, so it cannot be used to modify monitoring data.
+ */
+export async function executeUserTableQuery<T = any>(sql: string, params: any[] = []): Promise<T[]> {
+  if (!/\bapp_usuario\b/i.test(sql)) {
+    throw new Error('executeUserTableQuery solo opera sobre la tabla app_usuario.');
+  }
+  const forbidden = /\b(monitoreo|monitoreo_total|temas_completo|categorias_tema|drop|truncate|grant|revoke)\b/i;
+  if (forbidden.test(sql)) {
+    throw new Error('executeUserTableQuery: instrucción no permitida.');
+  }
+  return queryWithRecovery<T>(sql, params);
 }
 
 /**
@@ -499,14 +531,24 @@ const LIST_COLUMNS = [
  * Loads the heavy detail fields (Contexto, Fragmento) for a small set of record ids
  */
 export async function getPostgresRecordDetails(
-  ids: string[]
+  ids: string[],
+  scope: { estados?: string[]; municipios?: string[] } = {}
 ): Promise<Record<string, { contexto?: string; fragmento?: string }>> {
   const cleanIds = Array.from(new Set(ids.map((i) => String(i).trim()).filter((i) => /^\d+$/.test(i)))).slice(0, 200);
   if (cleanIds.length === 0) return {};
 
+  // Same estado/municipio clauses as every other query, so a user's territorial scope also
+  // applies when a record is requested by id.
+  const { sql: geoWhere, params: geoParams } = buildWhereClauses(
+    { estados: scope.estados, municipios: scope.municipios },
+    undefined,
+    2
+  );
+  const geoSql = geoWhere ? ` AND ${geoWhere.replace(/^WHERE /, '')}` : '';
+
   const rows = await executeReadOnlyQuery<any>(
-    `SELECT id, "Contexto", "Fragmento" FROM ${monitoreoTable()} WHERE id = ANY($1::bigint[])`,
-    [cleanIds]
+    `SELECT id, "Contexto", "Fragmento" FROM ${monitoreoTable()} WHERE id = ANY($1::bigint[])${geoSql}`,
+    [cleanIds, ...geoParams]
   );
 
   const out: Record<string, { contexto?: string; fragmento?: string }> = {};

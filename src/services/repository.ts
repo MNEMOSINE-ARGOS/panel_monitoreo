@@ -3,9 +3,8 @@
  * Implements Repository Pattern for Phase 1 (Google Sheets) and Phase 2 (Postgres)
  */
 
-import { INITIAL_RECORDS, INITIAL_USERS } from '../data/initialData';
-import { DataSourceConfig, FilterState, MediaRecord, UserRecord, Calificacion } from '../types';
-import { mapRowsToMediaRecords, mapRowsToUsers, parseCsvRows } from './sheetsParser';
+import { DataSourceConfig, FilterState, MediaRecord, Calificacion } from '../types';
+import { fetchConSesion } from './sesionHttp';
 import { getTemaMetadata, matchesCategory } from '../data/temasCatalogo';
 
 export interface IMediaRepository {
@@ -18,36 +17,28 @@ export interface IMediaRepository {
   updateConfig(config: Partial<DataSourceConfig>): Promise<DataSourceConfig>;
 }
 
-export interface IAuthRepository {
-  authenticate(usuario: string, password: string): Promise<UserRecord | null>;
-  getUsers(): Promise<UserRecord[]>;
-  addUser(user: Omit<UserRecord, 'id'>): Promise<UserRecord>;
-}
-
 // Global internal data-source switch: false (default) = table 'monitoreo', true = 'monitoreo_total' (incluye Facebook).
 // Deliberately not persisted, so every session starts without Facebook.
 let incluirFacebook = false;
 
 function apiFetch(url: string, init?: RequestInit): Promise<Response> {
   if (incluirFacebook) url += (url.includes('?') ? '&' : '?') + 'incluirFacebook=1';
-  return fetch(url, init);
+  return fetchConSesion(url, init);
 }
 
 const STORAGE_KEY_CONFIG = 'mm_datasource_config';
 const STORAGE_KEY_CUSTOM_RECORDS = 'mm_custom_records';
+// Usuarios guardados en el navegador por versiones antiguas: solo se borran.
 const STORAGE_KEY_CUSTOM_USERS = 'mm_custom_users';
 
-class AppDataRepository implements IMediaRepository, IAuthRepository {
+class AppDataRepository implements IMediaRepository {
   private config: DataSourceConfig;
   private memoryRecords: MediaRecord[] = [];
-  private memoryUsers: UserRecord[] = [];
   private cacheTimestamp: number = 0;
   private isSyncing: boolean = false;
 
   constructor() {
     this.config = this.loadConfig();
-    this.memoryRecords = [...INITIAL_RECORDS];
-    this.memoryUsers = [...INITIAL_USERS];
     this.purgeObsoleteStorage();
   }
 
@@ -91,7 +82,7 @@ class AppDataRepository implements IMediaRepository, IAuthRepository {
       lastSyncTime: new Date().toISOString(),
       status: 'connected',
       recordCount: 122264,
-      userCount: INITIAL_USERS.length,
+      userCount: 0,
       postgresConfigured: true
     };
   }
@@ -106,42 +97,11 @@ class AppDataRepository implements IMediaRepository, IAuthRepository {
     }
   }
 
-  private loadCustomStoredData(): void {
-    if (typeof window !== 'undefined') {
-      try {
-        const storedSource = localStorage.getItem('mm_active_source');
-        if (storedSource === 'postgres') {
-          const storedRecords = localStorage.getItem(STORAGE_KEY_CUSTOM_RECORDS);
-          if (storedRecords) {
-            const parsed = JSON.parse(storedRecords);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              this.memoryRecords = parsed;
-            }
-          }
-        } else {
-          // Clear old sheets cache to force immediate PostgreSQL display
-          localStorage.removeItem(STORAGE_KEY_CUSTOM_RECORDS);
-          localStorage.setItem('mm_active_source', 'postgres');
-        }
-
-        const storedUsers = localStorage.getItem(STORAGE_KEY_CUSTOM_USERS);
-        if (storedUsers) {
-          const parsedU = JSON.parse(storedUsers);
-          if (Array.isArray(parsedU) && parsedU.length > 0) {
-            this.memoryUsers = parsedU;
-          }
-        }
-      } catch (e) {
-        console.warn('Error loading custom stored data', e);
-      }
-    }
-  }
-
   public getConfig(): DataSourceConfig {
     return {
       ...this.config,
       recordCount: this.memoryRecords.length,
-      userCount: this.memoryUsers.length
+      userCount: 0
     };
   }
 
@@ -200,7 +160,7 @@ class AppDataRepository implements IMediaRepository, IAuthRepository {
           const apiJson = await apiResp.json();
           const isRealPostgres = apiJson.source && !apiJson.source.toLowerCase().includes('fallback') && !apiJson.source.toLowerCase().includes('sheets');
 
-          if (isRealPostgres && apiJson.records && Array.isArray(apiJson.records) && apiJson.records.length > 0) {
+          if (isRealPostgres && Array.isArray(apiJson.records)) {
             this.memoryRecords = apiJson.records;
             this.config.sourceType = 'postgres';
             this.config.postgresConfigured = true;
@@ -225,78 +185,14 @@ class AppDataRepository implements IMediaRepository, IAuthRepository {
         console.warn('PostgreSQL records endpoint sync failed:', apiErr);
       }
 
-      if (this.config.sourceType === 'sheets' && this.config.sheetId) {
-        // Fallback: Open range CSV export without limit parameter to bring all records
-        const sheetParam = `&sheet=${encodeURIComponent(this.config.newsSheetName || 'DATA')}`;
-        const newsUrl = `https://docs.google.com/spreadsheets/d/${this.config.sheetId}/gviz/tq?tqx=out:csv${sheetParam}`;
-        const usersUrl = `https://docs.google.com/spreadsheets/d/${this.config.sheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(this.config.usersSheetName || 'USERS')}`;
-
-        const fetchWithTimeout = async (url: string, timeoutMs = 12000) => {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), timeoutMs);
-          try {
-            const resp = await apiFetch(url, { signal: controller.signal });
-            clearTimeout(timeout);
-            return resp;
-          } catch (err) {
-            clearTimeout(timeout);
-            throw err;
-          }
-        };
-
-        let newsFetched = false;
-        try {
-          let newsResp = await fetchWithTimeout(newsUrl);
-          if (!newsResp.ok) {
-            const fallbackUrl = `https://docs.google.com/spreadsheets/d/${this.config.sheetId}/gviz/tq?tqx=out:csv`;
-            newsResp = await fetchWithTimeout(fallbackUrl);
-          }
-          if (newsResp.ok) {
-            const csv = await newsResp.text();
-            const rows = parseCsvRows(csv);
-            const parsedRecords = mapRowsToMediaRecords(rows);
-            if (parsedRecords.length > 0) {
-              this.memoryRecords = parsedRecords;
-              newsFetched = true;
-            }
-          }
-        } catch (fetchErr) {
-          console.warn('Sheets news sync notice: Using resilient local repository buffer', fetchErr);
-        }
-
-        try {
-          const usersResp = await fetchWithTimeout(usersUrl);
-          if (usersResp.ok) {
-            const csv = await usersResp.text();
-            const rows = parseCsvRows(csv);
-            const parsedUsers = mapRowsToUsers(rows);
-            if (parsedUsers.length > 0) {
-              const existingIds = new Set(parsedUsers.map(u => u.usuario.toLowerCase()));
-              const combined = [...parsedUsers];
-              for (const defUser of INITIAL_USERS) {
-                if (!existingIds.has(defUser.usuario.toLowerCase())) {
-                  combined.push(defUser);
-                }
-              }
-              this.memoryUsers = combined;
-            }
-          }
-        } catch (usersErr) {
-          console.warn('Sheets users sync notice: Retaining authenticated users table buffer', usersErr);
-        }
-
-        this.config.status = newsFetched ? 'connected' : 'fallback';
-      } else {
-        this.config.status = 'connected';
-      }
-
-      this.cacheTimestamp = now;
+      // Sin respaldo en el navegador: la única fuente es el servidor (que aplica el alcance de cada usuario).
+      this.config.status = 'error';
       this.config.lastSyncTime = new Date().toISOString();
       this.saveConfig();
 
       return {
         count: this.memoryRecords.length,
-        source: this.config.status === 'fallback' ? 'Google Sheets (Buffer con Respaldo)' : 'Google Sheets en Vivo',
+        source: 'Error (sin conexión con la base de datos)',
         timestamp: this.config.lastSyncTime
       };
     } catch (err: unknown) {
@@ -654,36 +550,6 @@ class AppDataRepository implements IMediaRepository, IAuthRepository {
 
   public async addRecord(record: Omit<MediaRecord, 'id'>): Promise<MediaRecord> {
     throw new Error('Base de datos en modo SOLO LECTURA. No se permiten inserciones ni modificaciones.');
-  }
-
-  public async authenticate(usuario: string, password: string): Promise<UserRecord | null> {
-    const cleanUser = usuario.trim().toLowerCase();
-    const cleanPass = password.trim();
-
-    const matched = this.memoryUsers.find(
-      u => u.usuario.trim().toLowerCase() === cleanUser && u.password === cleanPass
-    );
-
-    if (matched) {
-      return matched;
-    }
-    return null;
-  }
-
-  public async getUsers(): Promise<UserRecord[]> {
-    return [...this.memoryUsers];
-  }
-
-  public async addUser(user: Omit<UserRecord, 'id'>): Promise<UserRecord> {
-    const newUser: UserRecord = {
-      ...user,
-      id: `usr-${Date.now()}`
-    };
-    this.memoryUsers.push(newUser);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(STORAGE_KEY_CUSTOM_USERS, JSON.stringify(this.memoryUsers));
-    }
-    return newUser;
   }
 }
 

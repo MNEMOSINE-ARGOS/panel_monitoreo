@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { MainNavView } from './Navbar';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -11,8 +11,12 @@ import {
   PanelLeftOpen,
   RefreshCw,
   LogOut,
+  UserCog,
+  MapPin,
+  KeyRound,
 } from 'lucide-react';
-import { FilterState } from '../types';
+import { FilterState, ETIQUETAS_ROL } from '../types';
+import { CambiarPasswordModal } from './CambiarPasswordModal';
 
 interface SidebarProps {
   activeView: MainNavView;
@@ -53,6 +57,10 @@ const READINGS: Item[] = [
   { id: 'temas', label: 'Temas', description: 'Agenda pública y coyuntura', icon: Tag, bar: 'bg-argos-gold', ink: 'text-gold-ink dark:text-gold-glow' },
 ];
 
+const ADMIN: Item = {
+  id: 'usuarios', label: 'Usuarios', description: 'Accesos, roles y alcance', icon: UserCog, bar: 'bg-slate-500', ink: 'text-slate-600 dark:text-slate-300',
+};
+
 export const Sidebar: React.FC<SidebarProps> = ({
   activeView,
   onSelectView,
@@ -64,6 +72,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCloseMobile,
 }) => {
   const { user, logout } = useAuth();
+  const [isPasswordOpen, setIsPasswordOpen] = useState(false);
+  const alcance = user ? [...user.estados, ...user.municipios].join(' · ') : '';
+  const rolEtiqueta = user ? ETIQUETAS_ROL[user.rol] ?? user.rol : '';
 
   const handleSelect = (id: MainNavView) => {
     onSelectView(id);
@@ -150,6 +161,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {READINGS.map(card)}
             <div className="mx-2 border-t border-slate-200 dark:border-slate-800" role="separator" />
             {TOOLS.map(card)}
+            {user?.rol === 'admin' && (
+              <>
+                <div className="mx-2 border-t border-slate-200 dark:border-slate-800" role="separator" />
+                {card(ADMIN)}
+              </>
+            )}
           </div>
         </nav>
 
@@ -173,7 +190,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div style={{ marginTop: 28 }} className={`flex items-center ${isCollapsed ? 'flex-col gap-2 justify-center' : 'justify-between gap-2'}`}>
             <div
               className={`flex items-center gap-2.5 min-w-0 ${isCollapsed ? 'justify-center' : ''}`}
-              title={`${user?.nombre || user?.usuario || 'Usuario'} (rol: ${user?.rol || 'admin'})`}
+              title={`${user?.nombre || user?.usuario || 'Usuario'} · ${rolEtiqueta}${alcance ? ` · ${alcance}` : ''}`}
             >
               <div className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-argos-ink text-sm font-semibold text-white">
                 {(user?.nombre || user?.usuario || 'U').charAt(0).toUpperCase()}
@@ -183,10 +200,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <p className="truncate text-sm font-semibold leading-tight text-slate-900 dark:text-slate-100">
                     {user?.nombre || user?.usuario || 'Usuario'}
                   </p>
-                  <p className="text-xs capitalize text-slate-500 dark:text-slate-400">{user?.rol || 'admin'}</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{rolEtiqueta}</p>
+                  {alcance && (
+                    <p className="mt-0.5 flex items-center gap-1 text-[11px] font-semibold text-teal-ink dark:text-teal-glow" title={alcance}>
+                      <MapPin className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{alcance}</span>
+                    </p>
+                  )}
                 </div>
               )}
             </div>
+            <div className={`flex items-center ${isCollapsed ? 'flex-col gap-1' : 'gap-0.5'}`}>
+            <button
+              type="button"
+              onClick={() => setIsPasswordOpen(true)}
+              id="sidebar-btn-password"
+              aria-label="Cambiar mi contraseña"
+              title="Cambiar mi contraseña"
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-900/5 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+            >
+              <KeyRound className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={logout}
@@ -197,9 +231,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <LogOut className="w-4 h-4" />
             </button>
+            </div>
           </div>
         </div>
       </aside>
+
+      <CambiarPasswordModal isOpen={isPasswordOpen} onClose={() => setIsPasswordOpen(false)} />
     </>
   );
 };

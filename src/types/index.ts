@@ -9,6 +9,30 @@ export type Calificacion = 'Positiva' | 'Neutral' | 'Negativa';
 // Roles admitidos en el sistema cerrado
 export type UserRole = 'admin' | 'analista' | 'lector';
 
+export const ETIQUETAS_ROL: Record<UserRole, string> = {
+  admin: 'Administrador',
+  analista: 'Analista',
+  lector: 'Lector',
+};
+
+// Sesión vigente (GET /api/auth/me). Alcance vacío = toda la plataforma.
+export interface SesionUsuario {
+  usuario: string;
+  nombre: string;
+  rol: UserRole;
+  estados: string[];
+  municipios: string[];
+}
+
+// Fila de app_usuario tal como la devuelve GET /api/usuarios (sin password_hash)
+export interface UsuarioAdmin extends SesionUsuario {
+  id: number;
+  activo: boolean;
+  creado_en: string;
+  creado_por: string | null;
+  ultimo_acceso: string | null;
+}
+
 // Estado de la cuenta de usuario
 export type UserStatus = 'activo' | 'inactivo' | 'bloqueado';
 
