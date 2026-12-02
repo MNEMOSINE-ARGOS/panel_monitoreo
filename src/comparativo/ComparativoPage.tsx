@@ -5,7 +5,8 @@ import {
 } from 'recharts';
 
 // Página pública e independiente del dashboard: no usa App, AuthContext ni repository.
-// URL: /comparativo?actores=Nombre A|Nombre B&periodo=30   (periodo: 7 | 30 | 90)
+// URL: /comparativo?t=<token>. El token (cifrado, lo emite el panel) fija actores, periodo y vencimiento;
+// la página no permite cambiarlos.
 
 interface DayPoint {
   fecha: string;
@@ -52,11 +53,6 @@ interface ComparativoData {
   noEncontrados: Array<{ solicitado: string; sugerencias: string[] }>;
 }
 
-const PERIODOS = [
-  { dias: 7, label: '7d', aria: 'Últimos 7 días' },
-  { dias: 30, label: '30d', aria: 'Últimos 30 días' },
-  { dias: 90, label: '90d', aria: 'Últimos 90 días' },
-];
 // Actor colors come from the Arg.Os logo: teal, pink, blue (+ amber as 4th).
 const ACTOR_COLORS = ['#00A5A5', '#D81B60', '#0E71AF', '#B8860B']; // paleta del logo Arg.Os
 const SENT_COLORS = { positivas: '#16a34a', negativas: '#dc2626', neutras: '#64748b', totales: '#0E71AF' };
@@ -65,13 +61,14 @@ const nf = new Intl.NumberFormat('es-MX');
 const CARD = 'rounded-3xl border border-slate-200/70 dark:border-slate-800/70 bg-white dark:bg-slate-900 shadow-sm shadow-slate-900/[0.03]';
 const MUTED = 'text-slate-500 dark:text-slate-400';
 
-function readUrl() {
-  const p = new URLSearchParams(window.location.search);
-  const actores = (p.get('actores') || '').split('|').map(s => s.trim()).filter(Boolean);
-  const raw = Number(p.get('periodo'));
-  const periodo = [7, 30, 90].includes(raw) ? raw : 30;
-  return { actores, periodo };
+function readToken() {
+  return new URLSearchParams(window.location.search).get('t') || '';
 }
+
+const fmtVence = (iso: string) =>
+  new Date(iso).toLocaleString('es-MX', {
+    timeZone: 'America/Mexico_City', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
 
 const fmtDay = (iso: string) => {
   const [, m, d] = iso.split('-');
@@ -396,8 +393,9 @@ function MiniTopics({ items, tone }: { items: BreakdownItem[]; tone: 'pos' | 'ne
 }
 
 export default function ComparativoPage() {
-  const [{ actores, periodo }, setQuery] = useState(readUrl);
+  const [token, setToken] = useState(readToken);
   const [data, setData] = useState<ComparativoData | null>(null);
+  const [vence, setVence] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'));
@@ -415,40 +413,38 @@ export default function ComparativoPage() {
   };
 
   useEffect(() => {
-    const onPop = () => setQuery(readUrl());
+    const onPop = () => setToken(readToken());
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  const actoresKey = actores.join('|');
   useEffect(() => {
-    if (actores.length < 2 || actores.length > 4) {
+    if (!token) {
       setData(null);
-      setError('Indica de 2 a 4 actores en la URL, separados por "|". Ejemplo: /comparativo?actores=Actor Uno|Actor Dos');
+      setError('Este enlace requiere un token de acceso. Solicita un enlace nuevo a quien te lo compartió.');
       return;
     }
     const ctrl = new AbortController();
     setLoading(true);
     setError(null);
-    const qs = new URLSearchParams({ actores: actoresKey, periodo: String(periodo) });
-    fetch(`/api/postgres/comparativo?${qs}`, { signal: ctrl.signal })
+    const qs = new URLSearchParams({ t: token });
+    fetch(`/api/postgres/comparativo?${qs}`, { signal: ctrl.signal, cache: 'no-store' })
       .then(async r => {
         const json = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(json.error || `Error ${r.status}`);
+        if (!r.ok) {
+          const msg = json.motivo === 'vencido' && json.vence
+            ? `Este enlace venció el ${fmtVence(json.vence)}. Solicita uno nuevo a quien te lo compartió.`
+            : json.error || `Error ${r.status}`;
+          throw new Error(msg);
+        }
+        setVence(json.vence ?? null);
         return json.data as ComparativoData;
       })
       .then(setData)
       .catch(e => { if (e.name !== 'AbortError') { setData(null); setError(e.message); } })
       .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
     return () => ctrl.abort();
-  }, [actoresKey, periodo]);
-
-  const setPeriodo = (dias: number) => {
-    const p = new URLSearchParams(window.location.search);
-    p.set('periodo', String(dias));
-    window.history.pushState(null, '', `${window.location.pathname}?${p}`);
-    setQuery(readUrl());
-  };
+  }, [token]);
 
   // One row per day with a column per actor, for the comparative charts
   const merged = useMemo(() => {
@@ -476,17 +472,11 @@ export default function ComparativoPage() {
         <div className="mx-auto max-w-7xl px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
           <ArgosLogo className="h-6" />
           <div className="flex items-center gap-5">
-            <div className="flex items-center gap-4" role="group" aria-label="Periodo">
-              {PERIODOS.map(p => (
-                <button key={p.dias} onClick={() => setPeriodo(p.dias)} aria-pressed={periodo === p.dias} aria-label={p.aria}
-                  className={`py-1.5 text-sm font-bold tabular-nums border-b-2 ${pressable} ${
-                    periodo === p.dias
-                      ? 'border-[#00A5A5] text-slate-900 dark:text-slate-100'
-                      : 'border-transparent text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}>
-                  {p.label}
-                </button>
-              ))}
-            </div>
+            {data && (
+              <span className="py-1.5 text-sm font-bold tabular-nums border-b-2 border-[#00A5A5]" aria-label={`Últimos ${data.dias} días`}>
+                {data.dias}d
+              </span>
+            )}
             <button onClick={toggleTheme} aria-label={dark ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
               title={dark ? 'Tema claro' : 'Tema oscuro'}
               className={`h-9 w-9 grid place-items-center rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 ${pressable}`}>
@@ -504,6 +494,9 @@ export default function ComparativoPage() {
               <p className="text-sm font-semibold tabular-nums rounded-full bg-slate-200/70 dark:bg-slate-800 px-3 py-1">
                 Del {fmtFull(data.startDate)} al {fmtFull(data.endDate)}
               </p>
+              {vence && (
+                <p className={`text-xs ${MUTED}`}>Enlace válido hasta el {fmtVence(vence)}</p>
+              )}
               <ul className="flex flex-wrap gap-x-5 gap-y-1.5">
                 {data.actores.map((a, i) => (
                   <li key={a.actor} className="inline-flex items-center gap-2 text-sm font-semibold">
@@ -573,7 +566,7 @@ export default function ComparativoPage() {
 
               {grand === 0 && (
                 <p className={`${CARD} p-4 text-sm text-slate-600 dark:text-slate-300`}>
-                  Ningún actor tiene notas en este periodo. Prueba con un periodo más largo.
+                  Ningún actor tiene notas en este periodo.
                 </p>
               )}
 

@@ -14,6 +14,7 @@ import {
   runWithFuente,
 } from './services/postgres.js';
 import { getComparativoActores } from './services/comparativo.js';
+import { crearTokenComparativo, leerTokenComparativo, validarSolicitud } from './services/enlaceComparativo.js';
 import {
   requiereSesion,
   aplicarAlcance,
@@ -713,12 +714,34 @@ app.get('/api/postgres/perspectives/deepdive', async (req, res) => {
   }
 });
 
-// Comparativo de actores: PUBLIC (no login), read-only, aggregated daily counts only.
-// Actors are separated by "|" in the query string; period is one of 7, 30, 90 days.
+// Comparativo de actores: público SOLO con token (?t=...). El token va cifrado (AES-256-GCM)
+// y fija actores, periodo y vencimiento; sin token, alterado o vencido → 403/410.
+// Read-only, aggregated daily counts only.
 const COMPARATIVO_TTL_MS = 5 * 60 * 1000;
 const COMPARATIVO_MAX_PER_MIN = 60;
 const comparativoCache = new Map<string, { at: number; body: unknown }>();
 const comparativoHits = new Map<string, { windowStart: number; count: number }>();
+
+// Generar enlace (requiere sesión). Admin: 1–3650 días o 0 = sin vencimiento; demás roles: 1–5 días.
+app.post(['/api/postgres/comparativo/enlace', '/postgres/comparativo/enlace'], (req, res) => {
+  try {
+    const sesion = req.sesion!;
+    const { actores, periodo, dias } = req.body || {};
+    const error = validarSolicitud(actores, periodo, dias, sesion.rol);
+    if (error) return res.status(400).json({ error });
+    const { token, vence } = crearTokenComparativo(
+      (actores as unknown[]).map(a => String(a).trim()).filter(Boolean),
+      Number(periodo),
+      Number(dias),
+      sesion.usuario
+    );
+    console.log(`[comparativo] enlace emitido por ${sesion.usuario} (${sesion.rol}), vence: ${vence ? new Date(vence).toISOString() : 'nunca'}`);
+    res.json({ success: true, token, vence: vence ? new Date(vence).toISOString() : null });
+  } catch (error: any) {
+    console.error('Error in /api/postgres/comparativo/enlace:', error);
+    res.status(500).json({ error: 'No se pudo generar el enlace.' });
+  }
+});
 
 app.get(['/api/postgres/comparativo', '/postgres/comparativo'], async (req, res) => {
   try {
@@ -731,30 +754,37 @@ app.get(['/api/postgres/comparativo', '/postgres/comparativo'], async (req, res)
       return res.status(429).json({ error: 'Demasiadas solicitudes, intenta en un minuto.' });
     }
 
-    const actores = String(req.query.actores || '')
-      .split('|')
-      .map(s => s.trim())
-      .filter(Boolean);
-    const dias = req.query.periodo === undefined ? 30 : Number(req.query.periodo);
-
-    if (actores.length < 2 || actores.length > 4) {
-      return res.status(400).json({ error: 'Se requieren de 2 a 4 actores separados por "|".' });
+    // Actores y periodo salen SOLO del token; ?actores= y ?periodo= se ignoran.
+    const lectura = leerTokenComparativo(req.query.t);
+    if (!lectura.ok) {
+      if (lectura.motivo === 'vencido') {
+        return res.status(410).json({
+          error: 'Este enlace ya venció. Solicita uno nuevo.',
+          motivo: 'vencido',
+          vence: new Date(lectura.vence!).toISOString(),
+        });
+      }
+      return res.status(403).json({
+        error: lectura.motivo === 'falta'
+          ? 'Este enlace requiere un token de acceso. Solicita un enlace nuevo.'
+          : 'El enlace no es válido. Solicita uno nuevo.',
+        motivo: lectura.motivo,
+      });
     }
-    if (actores.some(a => a.length > 200)) {
-      return res.status(400).json({ error: 'Nombre de actor demasiado largo.' });
-    }
-    if (![7, 30, 90].includes(dias)) {
-      return res.status(400).json({ error: 'El periodo debe ser 7, 30 o 90.' });
-    }
+    const { actores, periodo: dias, vence } = lectura.enlace;
+    const venceIso = vence ? new Date(vence).toISOString() : null;
 
     const cacheKey = `${monitoreoTable()}::${dias}::${actores.join('|').toLowerCase()}`;
     const cached = comparativoCache.get(cacheKey);
-    if (cached && now - cached.at < COMPARATIVO_TTL_MS) return res.json(cached.body);
-
-    const data = await getComparativoActores(actores, dias);
-    const body = { success: true, engine: 'PostgreSQL 16+', data };
-    comparativoCache.set(cacheKey, { at: now, body });
-    res.json(body);
+    let data: unknown;
+    if (cached && now - cached.at < COMPARATIVO_TTL_MS) {
+      data = cached.body;
+    } else {
+      data = await getComparativoActores(actores, dias);
+      comparativoCache.set(cacheKey, { at: now, body: data });
+    }
+    res.set('Cache-Control', 'no-store');
+    res.json({ success: true, engine: 'PostgreSQL 16+', vence: venceIso, data });
   } catch (error: any) {
     console.error('Error in /api/postgres/comparativo:', error);
     res.status(500).json({ error: 'No se pudo generar el comparativo.' });

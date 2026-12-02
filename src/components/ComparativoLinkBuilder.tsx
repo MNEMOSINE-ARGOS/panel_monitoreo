@@ -1,8 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, ExternalLink, Search, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, Link2, Loader2, Search, X } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { pedirJson } from '../services/sesionHttp';
 
-// Arma la URL pública del comparativo: /comparativo?actores=A|B&periodo=30
-// (mismas reglas que /api/postgres/comparativo: 2 a 4 actores, periodo 7 | 30 | 90).
+// Genera la URL pública del comparativo: /comparativo?t=<token cifrado>.
+// El servidor cifra en el token los actores, el periodo (fijo) y el vencimiento.
+// Vigencia: admin 1–3650 días o sin vencimiento; demás roles 1–5 días (lo valida el servidor).
 
 const MIN_ACTORES = 2;
 const MAX_ACTORES = 4;
@@ -11,16 +14,34 @@ const PERIODOS = [
   { dias: 30, label: '30 días' },
   { dias: 90, label: '90 días' },
 ];
+const VIGENCIA_USUARIO = [1, 2, 3, 4, 5];
+const VIGENCIA_ADMIN = [1, 2, 3, 4, 5, 7, 10, 15, 30, 60, 90, 180, 365, 0]; // 0 = sin vencimiento
+
+const fmtVence = (iso: string) =>
+  new Date(iso).toLocaleString('es-MX', {
+    timeZone: 'America/Mexico_City', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
 
 interface Props {
   availableActores: Array<string | { name: string; count?: number }>;
 }
 
 export const ComparativoLinkBuilder: React.FC<Props> = ({ availableActores }) => {
+  const { user } = useAuth();
+  const esAdmin = user?.rol === 'admin';
+  const opcionesVigencia = esAdmin ? VIGENCIA_ADMIN : VIGENCIA_USUARIO;
+
   const [selected, setSelected] = useState<string[]>([]);
   const [periodo, setPeriodo] = useState(30);
+  const [vigencia, setVigencia] = useState(esAdmin ? 7 : 5);
   const [search, setSearch] = useState('');
   const [copied, setCopied] = useState(false);
+  const [generado, setGenerado] = useState<{ url: string; vence: string | null } | null>(null);
+  const [generando, setGenerando] = useState(false);
+  const [errorGen, setErrorGen] = useState<string | null>(null);
+
+  // Cualquier cambio invalida el enlace ya generado
+  const reset = () => { setGenerado(null); setCopied(false); setErrorGen(null); };
 
   const options = useMemo(
     () => availableActores
@@ -35,14 +56,27 @@ export const ComparativoLinkBuilder: React.FC<Props> = ({ availableActores }) =>
   }, [options, search]);
 
   const valid = selected.length >= MIN_ACTORES && selected.length <= MAX_ACTORES;
-  const url = useMemo(() => {
-    if (!valid) return '';
-    const qs = `actores=${selected.map(encodeURIComponent).join('|')}&periodo=${periodo}`;
-    return `${window.location.origin}/comparativo?${qs}`;
-  }, [selected, periodo, valid]);
+  const url = generado?.url || '';
+
+  const generar = async () => {
+    if (!valid || generando) return;
+    setGenerando(true);
+    setErrorGen(null);
+    try {
+      const r = await pedirJson<{ token: string; vence: string | null }>('/api/postgres/comparativo/enlace', {
+        method: 'POST',
+        body: JSON.stringify({ actores: selected, periodo, dias: vigencia }),
+      });
+      setGenerado({ url: `${window.location.origin}/comparativo?t=${r.token}`, vence: r.vence });
+    } catch (e: any) {
+      setErrorGen(e?.message || 'No se pudo generar el enlace.');
+    } finally {
+      setGenerando(false);
+    }
+  };
 
   const toggle = (name: string) => {
-    setCopied(false);
+    reset();
     setSelected(prev =>
       prev.includes(name) ? prev.filter(n => n !== name) : prev.length >= MAX_ACTORES ? prev : [...prev, name]
     );
@@ -71,7 +105,8 @@ export const ComparativoLinkBuilder: React.FC<Props> = ({ availableActores }) =>
       <div>
         <h1 className="text-xl sm:text-2xl font-bold tracking-tight">Enlace Comparativo</h1>
         <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-          Elige de {MIN_ACTORES} a {MAX_ACTORES} actores y el periodo para generar un enlace público al comparativo.
+          Elige de {MIN_ACTORES} a {MAX_ACTORES} actores, el periodo y la vigencia. El enlace lleva un token cifrado:
+          quien lo abra solo verá esos actores y ese periodo, y dejará de funcionar al vencer.
         </p>
       </div>
 
@@ -121,7 +156,7 @@ export const ComparativoLinkBuilder: React.FC<Props> = ({ availableActores }) =>
         <div className="flex gap-2" role="radiogroup" aria-label="Periodo">
           {PERIODOS.map(p => (
             <button key={p.dias} type="button" role="radio" aria-checked={periodo === p.dias}
-              onClick={() => { setPeriodo(p.dias); setCopied(false); }}
+              onClick={() => { setPeriodo(p.dias); reset(); }}
               className={`rounded-full border px-4 py-1.5 text-sm font-semibold cursor-pointer ${
                 periodo === p.dias
                   ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
@@ -134,23 +169,53 @@ export const ComparativoLinkBuilder: React.FC<Props> = ({ availableActores }) =>
       </section>
 
       <section className={`${card} space-y-3`}>
-        <h2 className="text-base font-bold">3. Enlace</h2>
+        <h2 className="text-base font-bold">3. Vigencia del enlace</h2>
+        <select
+          value={vigencia}
+          onChange={e => { setVigencia(Number(e.target.value)); reset(); }}
+          aria-label="Vigencia del enlace"
+          className="rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-sm font-semibold cursor-pointer"
+        >
+          {opcionesVigencia.map(d => (
+            <option key={d} value={d}>{d === 0 ? 'Sin vencimiento' : d === 1 ? '1 día' : `${d} días`}</option>
+          ))}
+        </select>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          {esAdmin
+            ? 'Como administrador puedes dar cualquier vigencia, incluso sin vencimiento.'
+            : 'Puedes generar enlaces de 1 a 5 días. Para una vigencia mayor, pídela a un administrador.'}
+        </p>
+      </section>
+
+      <section className={`${card} space-y-3`}>
+        <h2 className="text-base font-bold">4. Enlace</h2>
+        <button type="button" onClick={generar} disabled={!valid || generando}
+          className="inline-flex items-center gap-2 rounded-full bg-argos-teal text-white px-4 py-2 text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
+          {generando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
+          Generar enlace
+        </button>
+        {errorGen && <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{errorGen}</p>}
         <textarea
           readOnly
           rows={3}
           value={url}
-          placeholder={`Selecciona al menos ${MIN_ACTORES} actores para generar el enlace.`}
+          placeholder={valid ? 'Pulsa «Generar enlace».' : `Selecciona al menos ${MIN_ACTORES} actores para generar el enlace.`}
           onFocus={e => e.currentTarget.select()}
           className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 p-3 text-xs font-mono break-all"
         />
+        {generado && (
+          <p className="text-sm font-semibold">
+            {generado.vence ? `Válido hasta el ${fmtVence(generado.vence)} (hora de CDMX).` : 'Sin vencimiento.'}
+          </p>
+        )}
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={copy} disabled={!valid}
+          <button type="button" onClick={copy} disabled={!url}
             className="inline-flex items-center gap-2 rounded-full bg-slate-900 text-white dark:bg-white dark:text-slate-900 px-4 py-2 text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
             {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
             {copied ? 'Copiado' : 'Copiar enlace'}
           </button>
-          <a href={valid ? url : undefined} target="_blank" rel="noreferrer" aria-disabled={!valid}
-            className={`inline-flex items-center gap-2 rounded-full border border-slate-300 dark:border-slate-600 px-4 py-2 text-sm font-semibold ${valid ? '' : 'opacity-50 pointer-events-none'}`}>
+          <a href={url || undefined} target="_blank" rel="noreferrer" aria-disabled={!url}
+            className={`inline-flex items-center gap-2 rounded-full border border-slate-300 dark:border-slate-600 px-4 py-2 text-sm font-semibold ${url ? '' : 'opacity-50 pointer-events-none'}`}>
             <ExternalLink className="h-4 w-4" />Abrir
           </a>
         </div>

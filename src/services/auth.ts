@@ -161,7 +161,9 @@ export async function obtenerSesion(req: Request): Promise<Sesion | null> {
 /**
  * Rutas /api que no exigen sesión:
  *  - login, logout y health;
- *  - /api/postgres/comparativo: página pública por diseño (/comparativo), solo conteos diarios agregados.
+ *  - /api/postgres/comparativo: página pública (/comparativo), pero exige un token cifrado con
+ *    vencimiento (?t=...) que valida el propio endpoint (ver enlaceComparativo.ts).
+ *    Generar el token (/api/postgres/comparativo/enlace) SÍ exige sesión.
  */
 const RUTAS_PUBLICAS = new Set([
   '/api/auth/login',
