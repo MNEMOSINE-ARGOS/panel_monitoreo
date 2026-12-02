@@ -754,7 +754,8 @@ app.get(['/api/postgres/comparativo', '/postgres/comparativo'], async (req, res)
       return res.status(429).json({ error: 'Demasiadas solicitudes, intenta en un minuto.' });
     }
 
-    // Actores y periodo salen SOLO del token; ?actores= y ?periodo= se ignoran.
+    // Actores y vigencia salen SOLO del token (?actores= se ignora). El periodo inicial también,
+    // pero el lector puede cambiarlo con ?periodo=7|30|90.
     const lectura = leerTokenComparativo(req.query.t);
     if (!lectura.ok) {
       if (lectura.motivo === 'vencido') {
@@ -771,7 +772,9 @@ app.get(['/api/postgres/comparativo', '/postgres/comparativo'], async (req, res)
         motivo: lectura.motivo,
       });
     }
-    const { actores, periodo: dias, vence } = lectura.enlace;
+    const { actores, vence } = lectura.enlace;
+    const pedido = Number(req.query.periodo);
+    const dias = [7, 30, 90].includes(pedido) ? pedido : lectura.enlace.periodo;
     const venceIso = vence ? new Date(vence).toISOString() : null;
 
     const cacheKey = `${monitoreoTable()}::${dias}::${actores.join('|').toLowerCase()}`;

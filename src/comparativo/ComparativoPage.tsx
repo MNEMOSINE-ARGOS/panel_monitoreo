@@ -5,8 +5,8 @@ import {
 } from 'recharts';
 
 // Página pública e independiente del dashboard: no usa App, AuthContext ni repository.
-// URL: /comparativo?t=<token>. El token (cifrado, lo emite el panel) fija actores, periodo y vencimiento;
-// la página no permite cambiarlos.
+// URL: /comparativo?t=<token>[&periodo=7|30|90]. El token (cifrado, lo emite el panel) fija actores y vencimiento;
+// el periodo inicial viene del token y el lector puede cambiarlo con los botones 7d/30d/90d.
 
 interface DayPoint {
   fecha: string;
@@ -61,8 +61,17 @@ const nf = new Intl.NumberFormat('es-MX');
 const CARD = 'rounded-3xl border border-slate-200/70 dark:border-slate-800/70 bg-white dark:bg-slate-900 shadow-sm shadow-slate-900/[0.03]';
 const MUTED = 'text-slate-500 dark:text-slate-400';
 
-function readToken() {
-  return new URLSearchParams(window.location.search).get('t') || '';
+const PERIODOS = [
+  { dias: 7, label: '7d', aria: 'Últimos 7 días' },
+  { dias: 30, label: '30d', aria: 'Últimos 30 días' },
+  { dias: 90, label: '90d', aria: 'Últimos 90 días' },
+];
+
+// t = token (actores y vigencia); periodo = elección del lector (si falta, el inicial del token)
+function readUrl() {
+  const p = new URLSearchParams(window.location.search);
+  const raw = Number(p.get('periodo'));
+  return { token: p.get('t') || '', periodo: [7, 30, 90].includes(raw) ? raw : null };
 }
 
 const fmtVence = (iso: string) =>
@@ -393,7 +402,7 @@ function MiniTopics({ items, tone }: { items: BreakdownItem[]; tone: 'pos' | 'ne
 }
 
 export default function ComparativoPage() {
-  const [token, setToken] = useState(readToken);
+  const [{ token, periodo }, setQuery] = useState(readUrl);
   const [data, setData] = useState<ComparativoData | null>(null);
   const [vence, setVence] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -413,7 +422,7 @@ export default function ComparativoPage() {
   };
 
   useEffect(() => {
-    const onPop = () => setToken(readToken());
+    const onPop = () => setQuery(readUrl());
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
@@ -428,6 +437,7 @@ export default function ComparativoPage() {
     setLoading(true);
     setError(null);
     const qs = new URLSearchParams({ t: token });
+    if (periodo) qs.set('periodo', String(periodo));
     fetch(`/api/postgres/comparativo?${qs}`, { signal: ctrl.signal, cache: 'no-store' })
       .then(async r => {
         const json = await r.json().catch(() => ({}));
@@ -444,7 +454,15 @@ export default function ComparativoPage() {
       .catch(e => { if (e.name !== 'AbortError') { setData(null); setError(e.message); } })
       .finally(() => { if (!ctrl.signal.aborted) setLoading(false); });
     return () => ctrl.abort();
-  }, [token]);
+  }, [token, periodo]);
+
+  const setPeriodo = (dias: number) => {
+    const p = new URLSearchParams(window.location.search);
+    p.set('periodo', String(dias));
+    window.history.pushState(null, '', `${window.location.pathname}?${p}`);
+    setQuery(readUrl());
+  };
+  const periodoActivo = periodo ?? data?.dias;
 
   // One row per day with a column per actor, for the comparative charts
   const merged = useMemo(() => {
@@ -472,10 +490,18 @@ export default function ComparativoPage() {
         <div className="mx-auto max-w-7xl px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
           <ArgosLogo className="h-6" />
           <div className="flex items-center gap-5">
-            {data && (
-              <span className="py-1.5 text-sm font-bold tabular-nums border-b-2 border-[#00A5A5]" aria-label={`Últimos ${data.dias} días`}>
-                {data.dias}d
-              </span>
+            {token && (
+              <div className="flex items-center gap-4" role="group" aria-label="Periodo">
+                {PERIODOS.map(p => (
+                  <button key={p.dias} onClick={() => setPeriodo(p.dias)} aria-pressed={periodoActivo === p.dias} aria-label={p.aria}
+                    className={`py-1.5 text-sm font-bold tabular-nums border-b-2 ${pressable} ${
+                      periodoActivo === p.dias
+                        ? 'border-[#00A5A5] text-slate-900 dark:text-slate-100'
+                        : 'border-transparent text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'}`}>
+                    {p.label}
+                  </button>
+                ))}
+              </div>
             )}
             <button onClick={toggleTheme} aria-label={dark ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
               title={dark ? 'Tema claro' : 'Tema oscuro'}
@@ -566,7 +592,7 @@ export default function ComparativoPage() {
 
               {grand === 0 && (
                 <p className={`${CARD} p-4 text-sm text-slate-600 dark:text-slate-300`}>
-                  Ningún actor tiene notas en este periodo.
+                  Ningún actor tiene notas en este periodo. Prueba con un periodo más largo.
                 </p>
               )}
 

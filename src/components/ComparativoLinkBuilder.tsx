@@ -106,7 +106,7 @@ export const ComparativoLinkBuilder: React.FC<Props> = ({ availableActores }) =>
         <h1 className="text-xl sm:text-2xl font-bold tracking-tight">Enlace Comparativo</h1>
         <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
           Elige de {MIN_ACTORES} a {MAX_ACTORES} actores, el periodo y la vigencia. El enlace lleva un token cifrado:
-          quien lo abra solo verá esos actores y ese periodo, y dejará de funcionar al vencer.
+          quien lo abra solo verá esos actores (podrá cambiar entre 7, 30 y 90 días), y dejará de funcionar al vencer.
         </p>
       </div>
 
@@ -152,7 +152,7 @@ export const ComparativoLinkBuilder: React.FC<Props> = ({ availableActores }) =>
       </section>
 
       <section className={`${card} space-y-3`}>
-        <h2 className="text-base font-bold">2. Periodo</h2>
+        <h2 className="text-base font-bold">2. Periodo inicial</h2>
         <div className="flex gap-2" role="radiogroup" aria-label="Periodo">
           {PERIODOS.map(p => (
             <button key={p.dias} type="button" role="radio" aria-checked={periodo === p.dias}
