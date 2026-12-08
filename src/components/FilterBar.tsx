@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Calificacion, FilterState, FilterOptionItem } from '../types';
 import { getTemaMetadata, matchesCategory, getTemasForCategorias, isCategoriaOficial } from '../data/temasCatalogo';
 import { getPresetDateRange, getOperationalTodayDate } from '../utils/dateUtils';
+import { normalizarNombre } from '../utils/normalizarNombre';
 import { UserRound,
   Search,
   X,
@@ -37,6 +38,50 @@ interface FilterBarProps {
   filteredCount: number;
   /** Sin tarjeta propia: se integra dentro de otro contenedor */
   embedded?: boolean;
+  /** Búsqueda en el servidor para nombres fuera de las listas (que solo traen los 300 con más notas) */
+  buscarOpciones?: (campo: CampoBuscable, texto: string, signal?: AbortSignal) => Promise<FilterOptionItem[]>;
+}
+
+type CampoBuscable = 'actores' | 'medios' | 'reporteros' | 'temas';
+
+/** Búsqueda sin importar mayúsculas, acentos ni espacios de más ("garcia" encuentra "García"). */
+function coincide(texto: string | undefined | null, termino: string): boolean {
+  return !!texto && normalizarNombre(texto).includes(normalizarNombre(termino));
+}
+
+/**
+ * Resultados del servidor para el texto escrito en un desplegable abierto (espera 250 ms entre teclas
+ * y cancela la petición anterior). Devuelve [] con menos de 2 caracteres o si no hay buscador.
+ */
+function useBusquedaRemota(
+  campo: CampoBuscable,
+  texto: string,
+  abierto: boolean,
+  buscar?: FilterBarProps['buscarOpciones']
+): FilterOptionItem[] {
+  const [items, setItems] = useState<FilterOptionItem[]>([]);
+  useEffect(() => {
+    const termino = texto.trim();
+    if (!buscar || !abierto || normalizarNombre(termino).length < 2) {
+      setItems([]);
+      return;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      buscar(campo, termino, ctrl.signal)
+        .then((r) => {
+          if (!ctrl.signal.aborted) setItems(r);
+        })
+        .catch(() => {
+          /* sin resultados remotos */
+        });
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [campo, texto, abierto, buscar]);
+  return items;
 }
 
 function FilterLevel({ icon: Icon, title, hint, children, accent = false }: {
@@ -71,7 +116,8 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   availableCategorias = [],
   totalRecords,
   filteredCount,
-  embedded = false
+  embedded = false,
+  buscarOpciones
 }) => {
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
   const [actorSearch, setActorSearch] = useState('');
@@ -83,6 +129,11 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   const [municipioSearch, setMunicipioSearch] = useState('');
   const [categoriaSearch, setCategoriaSearch] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const remotoActores = useBusquedaRemota('actores', actorSearch, openDropdown === 'actores', buscarOpciones);
+  const remotoMedios = useBusquedaRemota('medios', medioSearch, openDropdown === 'medios', buscarOpciones);
+  const remotoReporteros = useBusquedaRemota('reporteros', reporteroSearch, openDropdown === 'reporteros', buscarOpciones);
+  const remotoTemas = useBusquedaRemota('temas', temaSearch, openDropdown === 'temas', buscarOpciones);
 
   // Close dropdowns on outside click or Escape
   useEffect(() => {
@@ -267,9 +318,17 @@ export const FilterBar: React.FC<FilterBarProps> = ({
     setCategoriaSearch('');
   };
 
-  // Helper normalizers for lists
+  // Helper normalizers for lists. One row per name: the same name written with different spaces,
+  // case or accents is a single option (the first occurrence wins), so React keys stay unique.
   const normalizeList = (items: Array<string | FilterOptionItem>): FilterOptionItem[] => {
-    return items.map((item) => {
+    const vistos = new Set<string>();
+    const unicos = items.filter((item) => {
+      const clave = normalizarNombre(typeof item === 'string' ? item : item?.name);
+      if (!clave || vistos.has(clave)) return false;
+      vistos.add(clave);
+      return true;
+    });
+    return unicos.map((item) => {
       if (typeof item === 'string') {
         const meta = getTemaMetadata(item);
         return {
@@ -289,25 +348,23 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   };
 
   const filteredActores = useMemo(() => {
-    const list = normalizeList(availableActores);
+    const list = normalizeList([...availableActores, ...remotoActores]);
     if (!actorSearch.trim()) return list;
-    const term = actorSearch.toLowerCase();
-    return list.filter((a) => a.name.toLowerCase().includes(term));
-  }, [availableActores, actorSearch]);
+    return list.filter((a) => coincide(a.name, actorSearch));
+  }, [availableActores, remotoActores, actorSearch]);
 
   const filteredMedios = useMemo(() => {
-    let list = normalizeList(availableMedios);
+    let list = normalizeList([...availableMedios, ...remotoMedios]);
     if ((filters.actores?.length || 0) > 0 || filters.dateRange.preset !== 'all') {
       list = list.filter((m) => (m.count || 0) > 0);
     }
     if (!medioSearch.trim()) return list;
-    const term = medioSearch.toLowerCase();
-    return list.filter((m) => m.name.toLowerCase().includes(term));
-  }, [availableMedios, medioSearch, filters.actores, filters.dateRange.preset]);
+    return list.filter((m) => coincide(m.name, medioSearch));
+  }, [availableMedios, remotoMedios, medioSearch, filters.actores, filters.dateRange.preset]);
 
   // Scoped temas by active category filter (respecting primary and secondary category classification)
   const temasCategoryScoped = useMemo(() => {
-    const rawList = normalizeList(availableTemas);
+    const rawList = normalizeList([...availableTemas, ...remotoTemas]);
     const selectedCats = filters.categorias || [];
     const hasMediosFilter = Boolean(filters.medios && filters.medios.length > 0);
     const hasActorFilter = Boolean(filters.actores && filters.actores.length > 0);
@@ -376,7 +433,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
       }
       return a.name.localeCompare(b.name);
     });
-  }, [availableTemas, filters.categorias, filters.medios, filters.actores, filters.dateRange]);
+  }, [availableTemas, remotoTemas, filters.categorias, filters.medios, filters.actores, filters.dateRange]);
 
   const primaryTemasCount = useMemo(() => {
     return temasCategoryScoped.filter((t) => t.isPrimary).length;
@@ -396,23 +453,21 @@ export const FilterBar: React.FC<FilterBarProps> = ({
       }
     }
     if (!temaSearch.trim()) return list;
-    const term = temaSearch.toLowerCase();
     return list.filter((t) =>
-      t.name.toLowerCase().includes(term) ||
-      (t.categoria && t.categoria.toLowerCase().includes(term)) ||
-      (t.categoriaSecundaria && t.categoriaSecundaria.toLowerCase().includes(term))
+      coincide(t.name, temaSearch) ||
+      coincide(t.categoria, temaSearch) ||
+      coincide(t.categoriaSecundaria, temaSearch)
     );
   }, [temasCategoryScoped, temaSearch, temaTabFilter, filters.categorias]);
 
   const filteredReporteros = useMemo(() => {
-    let list = normalizeList(availableReporteros);
+    let list = normalizeList([...availableReporteros, ...remotoReporteros]);
     if ((filters.actores?.length || 0) > 0 || filters.dateRange.preset !== 'all') {
       list = list.filter((r) => (r.count || 0) > 0);
     }
     if (!reporteroSearch.trim()) return list;
-    const term = reporteroSearch.toLowerCase();
-    return list.filter((r) => r.name.toLowerCase().includes(term));
-  }, [availableReporteros, reporteroSearch, filters.actores, filters.dateRange.preset]);
+    return list.filter((r) => coincide(r.name, reporteroSearch));
+  }, [availableReporteros, remotoReporteros, reporteroSearch, filters.actores, filters.dateRange.preset]);
 
   const filteredEstados = useMemo(() => {
     let list = normalizeList(availableEstados);
@@ -420,8 +475,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
       list = list.filter((e) => (e.count || 0) > 0);
     }
     if (!estadoSearch.trim()) return list;
-    const term = estadoSearch.toLowerCase();
-    return list.filter((e) => e.name.toLowerCase().includes(term));
+    return list.filter((e) => coincide(e.name, estadoSearch));
   }, [availableEstados, estadoSearch, filters.actores, filters.dateRange.preset]);
 
   const filteredMunicipios = useMemo(() => {
@@ -430,8 +484,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
       list = list.filter((m) => (m.count || 0) > 0);
     }
     if (!municipioSearch.trim()) return list;
-    const term = municipioSearch.toLowerCase();
-    return list.filter((m) => m.name.toLowerCase().includes(term));
+    return list.filter((m) => coincide(m.name, municipioSearch));
   }, [availableMunicipios, municipioSearch, filters.actores, filters.dateRange.preset]);
 
   const filteredCategorias = useMemo(() => {
@@ -440,8 +493,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
       list = list.filter((c) => (c.count || 0) > 0);
     }
     if (!categoriaSearch.trim()) return list;
-    const term = categoriaSearch.toLowerCase();
-    return list.filter((c) => c.name.toLowerCase().includes(term));
+    return list.filter((c) => coincide(c.name, categoriaSearch));
   }, [availableCategorias, categoriaSearch, filters.actores, filters.dateRange.preset]);
 
   const renderFilterScopeBanner = (dropdownKey: string) => {

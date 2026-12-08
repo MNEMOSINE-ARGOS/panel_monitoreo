@@ -1,4 +1,5 @@
-import { executeReadOnlyQuery, monitoreoTable } from './postgres.js';
+import { executeReadOnlyQuery, monitoreoTable, nombreNormSql } from './postgres.js';
+import { normalizarNombre } from '../utils/normalizarNombre.js';
 import { getOperationalDateOffset } from '../utils/dateUtils.js';
 
 // Comparativo de actores (página pública independiente). Server-only.
@@ -54,20 +55,10 @@ export interface ComparativoResult {
   noEncontrados: Array<{ solicitado: string; sugerencias: string[] }>;
 }
 
-const ACCENTED = 'áéíóúüñÁÉÍÓÚÜÑ';
-const PLAIN = 'aeiouunAEIOUUN';
+/** Lowercase, no accents, collapsed spaces. Same key as the rest of the dashboard. */
+export const normalizeActorName = (name: string): string => normalizarNombre(name);
 
-/** Lowercase, no accents, collapsed spaces. Must mirror NORMALIZED_ACTOR_SQL. */
-export function normalizeActorName(name: string): string {
-  return name
-    .replace(/[áéíóúüñÁÉÍÓÚÜÑ]/g, c => PLAIN[ACCENTED.indexOf(c)])
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-}
-
-const NORMALIZED_ACTOR_SQL =
-  `LOWER(REGEXP_REPLACE(TRIM(TRANSLATE("Actor", '${ACCENTED}', '${PLAIN}')), '\\s+', ' ', 'g'))`;
+const NORMALIZED_ACTOR_SQL = nombreNormSql('"Actor"');
 
 function addDays(dateStr: string, n: number): string {
   const [y, m, d] = dateStr.split('-').map(Number);

@@ -15,12 +15,12 @@ import {
   Smile,
   Meh,
   Frown,
-  ShieldCheck,
   Users,
   Layers,
   FileDown,
   Loader2
 } from 'lucide-react';
+import { BTN_PRIMARIO, BTN_SECUNDARIO, BTN_ENLACE } from './ui/botones';
 import { generateRecordPdf } from '../utils/generatePdfReport';
 import { getTemaMetadata } from '../data/temasCatalogo';
 import { repository } from '../services/repository';
@@ -63,7 +63,7 @@ export const RecordModal: React.FC<RecordModalProps> = ({ record: listRecord, on
 
   const handleCopy = () => {
     const text = `
-📌 [MONITOREO DE MEDIOS - REGISTRO #${record.id}]
+📌 MONITOREO DE MEDIOS
 Fecha: ${record.fecha}
 Medio: ${record.medio}
 Actor: ${record.actor}
@@ -125,10 +125,6 @@ ${record.link && record.link !== '#' ? `Enlace: ${record.link}` : ''}
           <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
             <div className="flex items-center gap-2.5">
               {getSentimentPill()}
-              <span className="text-xs font-mono text-slate-400">ID: #{record.id}</span>
-              <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-600 dark:text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded-full border border-cyan-500/20">
-                <ShieldCheck className="w-3 h-3" /> PostgreSQL
-              </span>
             </div>
             <button
               onClick={onClose}
@@ -290,18 +286,19 @@ ${record.link && record.link !== '#' ? `Enlace: ${record.link}` : ''}
 
           {/* Link Preview */}
           {record.link && record.link !== '#' && (
-            <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 flex items-center justify-between gap-3">
-              <div className="truncate text-xs font-mono text-slate-500 dark:text-slate-400">
+            <div className="p-3 pl-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-between gap-3">
+              <div className="truncate text-xs font-mono text-slate-500 dark:text-slate-400" title={record.link}>
                 {record.link}
               </div>
+              {/* Texto oscuro sobre fondo claro: legible aunque el navegador pinte el fondo del enlace */}
               <a
                 href={record.link}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold shrink-0 transition-all shadow-xs"
+                className={`${BTN_ENLACE} shrink-0`}
               >
-                <span>Abrir Nota Original</span>
-                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Abrir nota original</span>
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
               </a>
             </div>
           )}
@@ -313,7 +310,7 @@ ${record.link && record.link !== '#' ? `Enlace: ${record.link}` : ''}
                 onClick={handleDownloadPdf}
                 disabled={isGeneratingPdf}
                 id="btn-download-pdf-report"
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:bg-cyan-600/60 text-white text-xs font-semibold shadow-xs transition-all cursor-pointer"
+                className={BTN_PRIMARIO}
                 title="Descargar reporte oficial en formato PDF"
               >
                 {isGeneratingPdf ? (
@@ -331,7 +328,7 @@ ${record.link && record.link !== '#' ? `Enlace: ${record.link}` : ''}
 
               <button
                 onClick={handleCopy}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-all cursor-pointer"
+                className={BTN_SECUNDARIO}
               >
                 {copied ? (
                   <>
@@ -349,7 +346,7 @@ ${record.link && record.link !== '#' ? `Enlace: ${record.link}` : ''}
 
             <button
               onClick={onClose}
-              className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-semibold transition-all cursor-pointer"
+              className={BTN_SECUNDARIO}
             >
               Cerrar
             </button>

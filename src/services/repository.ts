@@ -1,6 +1,6 @@
 /**
  * Decoupled Data Repository Layer
- * Implements Repository Pattern for Phase 1 (Google Sheets) and Phase 2 (Postgres)
+ * Repository over the PostgreSQL API (/api/postgres/*); the browser keeps no data source of its own
  */
 
 import { DataSourceConfig, FilterState, MediaRecord, Calificacion } from '../types';
@@ -20,6 +20,14 @@ export interface IMediaRepository {
 // Global internal data-source switch: false (default) = table 'monitoreo', true = 'monitoreo_total' (incluye Facebook).
 // Deliberately not persisted, so every session starts without Facebook.
 let incluirFacebook = false;
+
+/**
+ * Name lists (actores, medios, temas, reporteros) travel as a JSON array: many names contain commas
+ * ("ABC Noticias, JC Ponce"), so a comma-joined list would split them. The server accepts both.
+ */
+function listaParam(valores: string[]): string {
+  return JSON.stringify(valores);
+}
 
 function apiFetch(url: string, init?: RequestInit): Promise<Response> {
   if (incluirFacebook) url += (url.includes('?') ? '&' : '?') + 'incluirFacebook=1';
@@ -177,7 +185,7 @@ class AppDataRepository implements IMediaRepository {
             };
           } else if (apiJson.postgresError) {
             this.config.errorMessage = `PostgreSQL no respondió: ${apiJson.postgresError}`;
-            console.warn('PostgreSQL returned error notice, using Sheets fallback:', apiJson.postgresError);
+            console.warn('PostgreSQL returned error notice:', apiJson.postgresError);
           }
         }
       } catch (apiErr: any) {
@@ -222,10 +230,10 @@ class AppDataRepository implements IMediaRepository {
       params.set('limit', String(limit));
       params.set('offset', String(offset));
       if (filters?.search && filters.search.trim()) params.set('search', filters.search.trim());
-      if (filters?.actores && filters.actores.length > 0) params.set('actores', filters.actores.join(','));
-      if (filters?.medios && filters.medios.length > 0) params.set('medios', filters.medios.join(','));
-      if (filters?.temas && filters.temas.length > 0) params.set('temas', filters.temas.join(','));
-      if (filters?.reporteros && filters.reporteros.length > 0) params.set('reporteros', filters.reporteros.join(','));
+      if (filters?.actores && filters.actores.length > 0) params.set('actores', listaParam(filters.actores));
+      if (filters?.medios && filters.medios.length > 0) params.set('medios', listaParam(filters.medios));
+      if (filters?.temas && filters.temas.length > 0) params.set('temas', listaParam(filters.temas));
+      if (filters?.reporteros && filters.reporteros.length > 0) params.set('reporteros', listaParam(filters.reporteros));
       if (filters?.calificaciones && filters.calificaciones.length > 0) params.set('calificaciones', filters.calificaciones.join(','));
       if (filters?.estados && filters.estados.length > 0) params.set('estados', filters.estados.join(','));
       if (filters?.municipios && filters.municipios.length > 0) params.set('municipios', filters.municipios.join(','));
@@ -288,10 +296,10 @@ class AppDataRepository implements IMediaRepository {
     try {
       const params = new URLSearchParams();
       if (filters?.search && filters.search.trim()) params.set('search', filters.search.trim());
-      if (filters?.actores && filters.actores.length > 0) params.set('actores', filters.actores.join(','));
-      if (filters?.medios && filters.medios.length > 0) params.set('medios', filters.medios.join(','));
-      if (filters?.temas && filters.temas.length > 0) params.set('temas', filters.temas.join(','));
-      if (filters?.reporteros && filters.reporteros.length > 0) params.set('reporteros', filters.reporteros.join(','));
+      if (filters?.actores && filters.actores.length > 0) params.set('actores', listaParam(filters.actores));
+      if (filters?.medios && filters.medios.length > 0) params.set('medios', listaParam(filters.medios));
+      if (filters?.temas && filters.temas.length > 0) params.set('temas', listaParam(filters.temas));
+      if (filters?.reporteros && filters.reporteros.length > 0) params.set('reporteros', listaParam(filters.reporteros));
       if (filters?.calificaciones && filters.calificaciones.length > 0) params.set('calificaciones', filters.calificaciones.join(','));
       if (filters?.estados && filters.estados.length > 0) params.set('estados', filters.estados.join(','));
       if (filters?.municipios && filters.municipios.length > 0) params.set('municipios', filters.municipios.join(','));
@@ -427,16 +435,16 @@ class AppDataRepository implements IMediaRepository {
         params.set('calificaciones', filterContext.calificaciones.join(','));
       }
       if (filterContext?.actores && filterContext.actores.length > 0) {
-        params.set('actores', filterContext.actores.join(','));
+        params.set('actores', listaParam(filterContext.actores));
       }
       if (filterContext?.medios && filterContext.medios.length > 0) {
-        params.set('medios', filterContext.medios.join(','));
+        params.set('medios', listaParam(filterContext.medios));
       }
       if (filterContext?.temas && filterContext.temas.length > 0) {
-        params.set('temas', filterContext.temas.join(','));
+        params.set('temas', listaParam(filterContext.temas));
       }
       if (filterContext?.reporteros && filterContext.reporteros.length > 0) {
-        params.set('reporteros', filterContext.reporteros.join(','));
+        params.set('reporteros', listaParam(filterContext.reporteros));
       }
       const resp = await apiFetch(`/api/postgres/filters?${params.toString()}`);
       if (resp.ok) {
@@ -446,6 +454,42 @@ class AppDataRepository implements IMediaRepository {
       console.warn('Error fetching postgres filters:', e);
     }
     return null;
+  }
+
+  /**
+   * Type-ahead search inside a filter dropdown: names matching `texto` beyond the top-300 list,
+   * scoped by the same context as fetchPostgresFilters. Returns [] on error or short text.
+   */
+  public async buscarOpcionesFiltro(
+    campo: 'actores' | 'medios' | 'reporteros' | 'temas',
+    texto: string,
+    filterContext?: Parameters<AppDataRepository['fetchPostgresFilters']>[1],
+    signal?: AbortSignal
+  ): Promise<Array<{ name: string; count: number; categoria?: string; categoriaSecundaria?: string | null }>> {
+    if (texto.trim().length < 2) return [];
+    try {
+      const params = new URLSearchParams({ campo, q: texto.trim() });
+      const ctx = filterContext || {};
+      if (ctx.startDate) params.set('startDate', ctx.startDate);
+      if (ctx.endDate) params.set('endDate', ctx.endDate);
+      if (ctx.search) params.set('search', ctx.search);
+      if (ctx.categorias?.length) params.set('categorias', ctx.categorias.join(','));
+      if (ctx.estados?.length) params.set('estados', ctx.estados.join(','));
+      if (ctx.municipios?.length) params.set('municipios', ctx.municipios.join(','));
+      if (ctx.calificaciones?.length) params.set('calificaciones', ctx.calificaciones.join(','));
+      if (ctx.actores?.length) params.set('actores', listaParam(ctx.actores));
+      if (ctx.medios?.length) params.set('medios', listaParam(ctx.medios));
+      if (ctx.temas?.length) params.set('temas', listaParam(ctx.temas));
+      if (ctx.reporteros?.length) params.set('reporteros', listaParam(ctx.reporteros));
+      const resp = await apiFetch(`/api/postgres/filters/buscar?${params.toString()}`, { signal });
+      if (resp.ok) {
+        const json = await resp.json();
+        return Array.isArray(json.items) ? json.items : [];
+      }
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') console.warn('Error buscando opciones de filtro:', e);
+    }
+    return [];
   }
 
   public async fetchPerspectives(
@@ -512,10 +556,10 @@ class AppDataRepository implements IMediaRepository {
       const params = new URLSearchParams();
       params.set('granularity', granularity);
       if (filters?.search && filters.search.trim()) params.set('search', filters.search.trim());
-      if (filters?.actores && filters.actores.length > 0) params.set('actores', filters.actores.join(','));
-      if (filters?.medios && filters.medios.length > 0) params.set('medios', filters.medios.join(','));
-      if (filters?.temas && filters.temas.length > 0) params.set('temas', filters.temas.join(','));
-      if (filters?.reporteros && filters.reporteros.length > 0) params.set('reporteros', filters.reporteros.join(','));
+      if (filters?.actores && filters.actores.length > 0) params.set('actores', listaParam(filters.actores));
+      if (filters?.medios && filters.medios.length > 0) params.set('medios', listaParam(filters.medios));
+      if (filters?.temas && filters.temas.length > 0) params.set('temas', listaParam(filters.temas));
+      if (filters?.reporteros && filters.reporteros.length > 0) params.set('reporteros', listaParam(filters.reporteros));
       if (filters?.calificaciones && filters.calificaciones.length > 0) params.set('calificaciones', filters.calificaciones.join(','));
       if (filters?.estados && filters.estados.length > 0) params.set('estados', filters.estados.join(','));
       if (filters?.municipios && filters.municipios.length > 0) params.set('municipios', filters.municipios.join(','));

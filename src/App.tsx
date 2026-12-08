@@ -241,6 +241,39 @@ const DashboardContent: React.FC = () => {
     loadFilterOptions
   ]);
 
+  // Type-ahead search inside the Actor / Medio / Reportero / Tema dropdowns, with the same context as
+  // the option lists (the lists only carry the top 300 names; this finds the rest).
+  const buscarOpcionesFiltro = useCallback(
+    (campo: 'actores' | 'medios' | 'reporteros' | 'temas', texto: string, signal?: AbortSignal) =>
+      repository.buscarOpcionesFiltro(campo, texto, {
+        startDate: filters.dateRange.start,
+        endDate: filters.dateRange.end,
+        categorias: filters.categorias,
+        estados: filters.estados,
+        municipios: filters.municipios,
+        calificaciones: filters.calificaciones,
+        medios: filters.medios,
+        actores: filters.actores,
+        temas: filters.temas,
+        reporteros: filters.reporteros,
+        search: filters.search
+      }, signal),
+    [
+      filters.dateRange.start,
+      filters.dateRange.end,
+      filters.categorias,
+      filters.estados,
+      filters.municipios,
+      filters.calificaciones,
+      filters.medios,
+      filters.actores,
+      filters.temas,
+      filters.reporteros,
+      filters.search,
+      incluirFacebook
+    ]
+  );
+
   // Live Query from PostgreSQL whenever filters change
   useEffect(() => {
     if (!isAuthenticated) return;
@@ -769,6 +802,7 @@ const DashboardContent: React.FC = () => {
               availableEstados={availableEstados}
               availableMunicipios={availableMunicipios}
               availableCategorias={availableCategorias}
+              buscarOpciones={buscarOpcionesFiltro}
               totalRecords={totalDatabaseCount}
               filteredCount={totalMatchedCount}
             />
@@ -843,6 +877,7 @@ const DashboardContent: React.FC = () => {
 
             <PerspectiveViews
               initialMode={activeView as PerspectiveMode}
+              onModeChange={setActiveView}
               initialDateRange={filters.dateRange}
               onSelectEntityFilter={handleSelectEntityFilter}
               onOpenRecord={(rec) => setSelectedRecord(rec)}

@@ -23,6 +23,7 @@ import {
   FilterState
 } from '../types';
 import { useTheme } from '../context/ThemeContext';
+import { SEG_CONTENEDOR, segItem } from './ui/botones';
 import {
   Activity,
   TrendingUp,
@@ -74,6 +75,98 @@ const COLOR_NEU = '#94A3B8'; // Slate neutral
 const COLOR_NEG = '#EF4444'; // Rose alerta/negativa
 const COLOR_NET = '#06B6D4'; // Cyan línea neta
 const PALETTE = ['#06B6D4', '#8B5CF6', '#F59E0B', '#EC4899', '#10B981', '#3B82F6', '#F97316', '#14B8A6'];
+
+type TonoKpi = 'pos' | 'neg' | 'neutro';
+
+const TONO_KPI: Record<TonoKpi, { punto: string; texto: string; barra: string }> = {
+  pos: { punto: 'bg-emerald-500', texto: 'text-emerald-700 dark:text-emerald-400', barra: 'bg-emerald-500' },
+  neg: { punto: 'bg-rose-500', texto: 'text-rose-700 dark:text-rose-400', barra: 'bg-rose-500' },
+  neutro: { punto: 'bg-slate-400', texto: 'text-slate-600 dark:text-slate-300', barra: 'bg-slate-400' }
+};
+
+type Medidor =
+  | { tipo: 'proporcion'; valor: number }
+  | { tipo: 'balance'; valor: number }
+  | { tipo: 'composicion'; pos: number; neu: number; neg: number };
+
+const acotar = (n: number) => Math.max(0, Math.min(100, n));
+
+/**
+ * Tarjeta de indicador: etiqueta discreta, cifra grande con tipografía del sistema y una barra
+ * que da escala a la cifra (proporción, balance desde el centro o composición del tono).
+ */
+function KpiCard({ etiqueta, tono, valor, unidad, porcentaje, medidor, detalle }: {
+  etiqueta: string;
+  tono: TonoKpi;
+  valor: string;
+  unidad: string;
+  porcentaje?: number;
+  medidor: Medidor;
+  detalle: string;
+}) {
+  const t = TONO_KPI[tono];
+  return (
+    <div className="flex flex-col gap-3 p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800/70">
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex items-center gap-2 min-w-0 text-[13px] font-medium text-slate-500 dark:text-slate-400">
+          <span className={`w-2 h-2 shrink-0 rounded-full ${t.punto}`} aria-hidden="true" />
+          <span className="truncate">{etiqueta}</span>
+        </span>
+        {porcentaje !== undefined && (
+          <span className={`text-[13px] font-semibold tabular-nums ${t.texto}`}>{porcentaje}%</span>
+        )}
+      </div>
+
+      <p className="flex items-baseline gap-1.5">
+        <span className="text-[32px] leading-none font-semibold tracking-[-0.03em] tabular-nums text-slate-900 dark:text-white">
+          {valor}
+        </span>
+        <span className="text-[14px] font-medium text-slate-400 dark:text-slate-500">{unidad}</span>
+      </p>
+
+      {medidor.tipo === 'proporcion' && (
+        <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden" aria-hidden="true">
+          <div className={`h-full rounded-full ${t.barra}`} style={{ width: `${acotar(medidor.valor)}%` }} />
+        </div>
+      )}
+      {medidor.tipo === 'balance' && (
+        // De -100 a +100 desde el centro: a la derecha favorable, a la izquierda desfavorable
+        <div className="relative h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden" aria-hidden="true">
+          <div className="absolute inset-y-0 left-1/2 w-px bg-slate-300 dark:bg-slate-600" />
+          <div
+            className={`absolute inset-y-0 ${medidor.valor >= 0 ? 'left-1/2 rounded-r-full' : 'right-1/2 rounded-l-full'} ${t.barra}`}
+            style={{ width: `${acotar(Math.abs(medidor.valor)) / 2}%` }}
+          />
+        </div>
+      )}
+      {medidor.tipo === 'composicion' && (
+        <div className="flex h-1.5 gap-0.5 rounded-full overflow-hidden" aria-hidden="true">
+          <div className="bg-emerald-500" style={{ width: `${acotar(medidor.pos)}%` }} />
+          <div className="bg-slate-300 dark:bg-slate-600" style={{ width: `${acotar(medidor.neu)}%` }} />
+          <div className="bg-rose-500" style={{ width: `${acotar(medidor.neg)}%` }} />
+        </div>
+      )}
+
+      <p className="mt-auto text-[12px] leading-snug text-slate-500 dark:text-slate-400">{detalle}</p>
+    </div>
+  );
+}
+
+function describirAlcance(preset?: string): string {
+  switch (preset) {
+    case 'today':
+      return 'Notas de hoy';
+    case '7d':
+    case '30d':
+    case '60d':
+    case '90d':
+      return `Últimos ${preset.replace('d', '')} días`;
+    case 'custom':
+      return 'Rango de fechas elegido';
+    default:
+      return 'Todo el histórico';
+  }
+}
 
 export const PoliticalAnalysisCharts: React.FC<PoliticalAnalysisChartsProps> = ({
   mode,
@@ -138,53 +231,37 @@ export const PoliticalAnalysisCharts: React.FC<PoliticalAnalysisChartsProps> = (
   return (
     <div className="space-y-6">
       {/* View Switcher: Análisis de Entidad vs Panorama Político Macro */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800/80 backdrop-blur-xl shadow-xs">
-        <div className="flex items-center gap-2.5">
-          <div className="p-2 rounded-xl bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20">
-            <Landmark className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                Inteligencia Política & Análisis Gubernamental
-              </h3>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20">
-                {mode === 'actores' && 'Módulo 1: Actores'}
-                {mode === 'medios' && 'Módulo 2: Medios'}
-                {mode === 'temas' && 'Módulo 3: Temas'}
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Métricas reactivas al periodo ({dateRange?.preset || 'histórico'}) y filtros de cobertura seleccionados
-            </p>
-          </div>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800/70">
+        <div className="min-w-0">
+          <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-white">
+            Análisis político y gubernamental
+          </h3>
+          <p className="text-[12px] text-slate-500 dark:text-slate-400">
+            {describirAlcance(dateRange?.preset)} · con los filtros de cobertura aplicados
+          </p>
         </div>
 
         {/* Scope Toggle: Entidad vs Macro */}
-        <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60 self-start sm:self-auto">
+        <div role="tablist" aria-label="Alcance del análisis" className={`${SEG_CONTENEDOR} self-start sm:self-auto`}>
           <button
             type="button"
+            role="tab"
+            aria-selected={viewScope === 'entity'}
             onClick={() => setViewScope('entity')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              viewScope === 'entity'
-                ? 'bg-white dark:bg-slate-700 text-cyan-600 dark:text-cyan-400 shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
+            className={`${segItem(viewScope === 'entity')} max-w-[18rem]`}
           >
-            <Activity className="w-3.5 h-3.5" />
-            <span>Perfil: {deepDive.name}</span>
+            <Activity className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate" title={`Perfil: ${deepDive.name}`}>Perfil: {deepDive.name}</span>
           </button>
 
           <button
             type="button"
+            role="tab"
+            aria-selected={viewScope === 'macro'}
             onClick={() => setViewScope('macro')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              viewScope === 'macro'
-                ? 'bg-white dark:bg-slate-700 text-cyan-600 dark:text-cyan-400 shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
+            className={`${segItem(viewScope === 'macro')} max-w-[18rem]`}
           >
-            <Scale className="w-3.5 h-3.5" />
+            <Scale className="w-3.5 h-3.5 shrink-0" />
             <span>Panorama Comparativo ({allEntities.length})</span>
           </button>
         </div>
@@ -192,108 +269,54 @@ export const PoliticalAnalysisCharts: React.FC<PoliticalAnalysisChartsProps> = (
 
       {viewScope === 'entity' ? (
         <>
-          {/* Top KPI Cards: Indicadores Clave de Gobernabilidad y Clima Político */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-            {/* Card 1: Balance Político / Favorabilidad Neta */}
-            <div className="p-4 rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800/80 shadow-xs flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  {mode === 'actores' && 'Balance Político Neto'}
-                  {mode === 'medios' && 'Sesgo Editorial Neto'}
-                  {mode === 'temas' && 'Consenso / Aceptación'}
-                </span>
-                <span
-                  className={`p-1.5 rounded-lg text-xs font-bold ${
-                    netScore >= 20
-                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                      : netScore <= -10
-                      ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
-                      : 'bg-slate-500/10 text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {netScore >= 0 ? `+${netScore}%` : `${netScore}%`}
-                </span>
-              </div>
-              <div className="text-2xl font-black font-mono text-slate-900 dark:text-white mt-1">
-                {netScore >= 0 ? `+${netScore}` : netScore} pts
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                {netScore >= 30
+          {/* Indicadores clave: una tarjeta por lectura, cifra grande y una barra de proporción */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            <KpiCard
+              etiqueta={mode === 'actores' ? 'Balance político neto' : mode === 'medios' ? 'Sesgo editorial neto' : 'Consenso / aceptación'}
+              tono={netScore >= 20 ? 'pos' : netScore <= -10 ? 'neg' : 'neutro'}
+              valor={netScore >= 0 ? `+${netScore}` : `${netScore}`}
+              unidad="pts"
+              medidor={{ tipo: 'balance', valor: netScore }}
+              detalle={
+                netScore >= 30
                   ? 'Fuerte capital político y cobertura predominantemente favorable'
                   : netScore >= 0
-                  ? 'Balance político estable con margen favorable moderado'
-                  : 'Desgaste político y presión crítica en medios'}
-              </p>
-            </div>
-
-            {/* Card 2: Tasa de Riesgo Político / Cobertura de Alerta */}
-            <div className="p-4 rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-rose-500/20 bg-rose-500/5 shadow-xs flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400 flex items-center gap-1">
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  {mode === 'actores' && 'Riesgo / Desgaste'}
-                  {mode === 'medios' && 'Dureza Editorial'}
-                  {mode === 'temas' && 'Conflictividad Social'}
-                </span>
-                <span className="text-xs font-bold text-rose-600 dark:text-rose-400 font-mono">
-                  {negPct}%
-                </span>
-              </div>
-              <div className="text-2xl font-black font-mono text-rose-700 dark:text-rose-400 mt-1">
-                {deepDive.neg.toLocaleString()}{' '}
-                <span className="text-xs font-normal text-rose-600/80">notas</span>
-              </div>
-              <p className="text-[11px] text-rose-600/90 dark:text-rose-400/90 mt-1">
-                {negPct > 25
-                  ? 'Alerta crítica: foco rojo que requiere contención o aclaración'
+                  ? 'Balance estable con margen favorable moderado'
+                  : 'Desgaste y presión crítica en medios'
+              }
+            />
+            <KpiCard
+              etiqueta={mode === 'actores' ? 'Riesgo / desgaste' : mode === 'medios' ? 'Dureza editorial' : 'Conflictividad social'}
+              tono="neg"
+              valor={deepDive.neg.toLocaleString()}
+              unidad="notas"
+              porcentaje={negPct}
+              medidor={{ tipo: 'proporcion', valor: negPct }}
+              detalle={
+                negPct > 25
+                  ? 'Alerta: foco rojo que requiere contención o aclaración'
                   : negPct > 10
-                  ? 'Nivel de crítica moderada dentro del margen habitual'
-                  : 'Bajo nivel de conflicto o señalamientos negativos'}
-              </p>
-            </div>
-
-            {/* Card 3: Cobertura Institucional / Favorable */}
-            <div className="p-4 rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-emerald-500/20 bg-emerald-500/5 shadow-xs flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  {mode === 'actores' && 'Logros / Afinidad'}
-                  {mode === 'medios' && 'Cobertura Institucional'}
-                  {mode === 'temas' && 'Opinión Favorable'}
-                </span>
-                <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono">
-                  {posPct}%
-                </span>
-              </div>
-              <div className="text-2xl font-black font-mono text-emerald-700 dark:text-emerald-400 mt-1">
-                {deepDive.pos.toLocaleString()}{' '}
-                <span className="text-xs font-normal text-emerald-600/80">notas</span>
-              </div>
-              <p className="text-[11px] text-emerald-600/90 dark:text-emerald-400/90 mt-1">
-                Impactos positivos capitalizables en comunicación y posicionamiento
-              </p>
-            </div>
-
-            {/* Card 4: Volumen e Intensidad en Medios */}
-            <div className="p-4 rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800/80 shadow-xs flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Volumen Total
-                </span>
-                <span className="text-xs font-bold text-cyan-600 dark:text-cyan-400 font-mono">
-                  100%
-                </span>
-              </div>
-              <div className="text-2xl font-black font-mono text-slate-900 dark:text-white mt-1">
-                {deepDive.total.toLocaleString()}{' '}
-                <span className="text-xs font-normal text-slate-500">notas</span>
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                {mode === 'actores' && `${neuPct}% de cobertura neutral o meramente informativa`}
-                {mode === 'medios' && `${neuPct}% de cobertura neutral informativa`}
-                {mode === 'temas' && `${neuPct}% de notas informativas sin sesgo`}
-              </p>
-            </div>
+                  ? 'Crítica moderada, dentro del margen habitual'
+                  : 'Bajo nivel de conflicto o señalamientos negativos'
+              }
+            />
+            <KpiCard
+              etiqueta={mode === 'actores' ? 'Logros / afinidad' : mode === 'medios' ? 'Cobertura institucional' : 'Opinión favorable'}
+              tono="pos"
+              valor={deepDive.pos.toLocaleString()}
+              unidad="notas"
+              porcentaje={posPct}
+              medidor={{ tipo: 'proporcion', valor: posPct }}
+              detalle="Impactos positivos capitalizables en comunicación y posicionamiento"
+            />
+            <KpiCard
+              etiqueta="Volumen total"
+              tono="neutro"
+              valor={deepDive.total.toLocaleString()}
+              unidad="notas"
+              medidor={{ tipo: 'composicion', pos: posPct, neu: neuPct, neg: negPct }}
+              detalle={`${posPct}% positivas · ${neuPct}% neutrales · ${negPct}% negativas`}
+            />
           </div>
 
           {/* Gráfico 1: Evolución Temporal del Clima Político y Coyuntura */}

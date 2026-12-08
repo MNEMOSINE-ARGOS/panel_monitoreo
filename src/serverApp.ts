@@ -1,12 +1,13 @@
 import 'dotenv/config';
 import express from 'express';
-import { getMediaRecordsFromSheets } from './services/googleSheets.js';
 import {
   getPostgresDiagnostics,
   getPostgresRecords,
   getPostgresRecordDetails,
   getPostgresKPIStats,
   getPostgresFilterOptions,
+  buscarOpcionesFiltro,
+  type CampoBusqueda,
   getPerspectiveSummaries,
   getEntityDeepDive,
   getPostgresCumulativeTrends,
@@ -19,7 +20,6 @@ import {
   requiereSesion,
   aplicarAlcance,
   soloAdmin,
-  tieneAlcance,
   faltaSecreto,
   crearToken,
   ponerCookieSesion,
@@ -88,11 +88,22 @@ app.use((req, res, next) => {
 app.use(requiereSesion);
 app.use(aplicarAlcance);
 
-// Helper to parse query array parameters
+// Helper to parse query array parameters.
+// The dashboard sends actores/medios/temas/reporteros as a JSON array (?actores=["A","B, C"]) because
+// many names contain commas ("ABC Noticias, JC Ponce"); a plain comma list is still accepted.
 function parseArrayParam(val: any): string[] {
-  if (!val) return [];
-  if (Array.isArray(val)) return val.map(String);
-  return String(val).split(',').map(s => s.trim()).filter(Boolean);
+  if (val === undefined || val === null || val === '') return [];
+  if (Array.isArray(val)) return val.map((v) => String(v).trim()).filter(Boolean);
+  const texto = String(val).trim();
+  if (texto.startsWith('[')) {
+    try {
+      const lista = JSON.parse(texto);
+      if (Array.isArray(lista)) return lista.map((v) => String(v).trim()).filter(Boolean);
+    } catch {
+      /* not JSON: fall back to the comma list */
+    }
+  }
+  return texto.split(',').map(s => s.trim()).filter(Boolean);
 }
 
 // Health endpoint
@@ -102,7 +113,6 @@ app.get('/api/health', (req, res) => {
     service: 'Media Monitoring & Reputation BI Engine',
     timestamp: new Date().toISOString(),
     architecture: {
-      phase1: { name: 'Google Sheets Relational Layer', status: 'active', quotaProtection: 'in-memory-caching' },
       phase2: { name: 'Postgres Repository Adapter', status: 'ready-for-migration', orm: 'Drizzle / Prisma compatible' }
     }
   });
@@ -293,32 +303,8 @@ app.delete('/api/usuarios/:id', soloAdmin, async (req, res) => {
   }
 });
 
-// Users with a territorial scope never get data from a source that ignores it (Google Sheets fallback).
-const MSG_SIN_RESPALDO = 'La base de datos no respondió y no hay respaldo disponible para tu alcance territorial.';
-
-// Unified media records endpoint: Supports PostgreSQL (Fase 2) and Google Sheets (Fase 1 fallback)
+// Records endpoint used by the dashboard's initial sync (PostgreSQL only)
 app.get('/api/records', async (req, res) => {
-  const source = (req.query.source as string)?.toLowerCase();
-  const forceRefresh = req.query.refresh === 'true';
-
-  // If explicit source is sheets, or if postgres is not available
-  if (source === 'sheets') {
-    if (tieneAlcance(req.sesion)) return res.status(503).json({ error: MSG_SIN_RESPALDO });
-    try {
-      const records = await getMediaRecordsFromSheets(forceRefresh);
-      return res.json({
-        success: true,
-        source: 'Google Sheets (DATA!A2:U)',
-        count: records.length,
-        records
-      });
-    } catch (error) {
-      console.error('Error fetching from Sheets:', error);
-      return res.status(500).json({ error: 'Error al consultar Google Sheets', details: String(error) });
-    }
-  }
-
-  // Default: Try PostgreSQL (Fase 2) first if configured
   try {
     const limit = parseInt(req.query.limit as string, 10) || 3000;
     const offset = parseInt(req.query.offset as string, 10) || 0;
@@ -337,25 +323,11 @@ app.get('/api/records', async (req, res) => {
       records: pgResult.records
     });
   } catch (pgError: any) {
-    console.warn('PostgreSQL query notice, falling back to Sheets:', pgError);
-    if (tieneAlcance(req.sesion)) return res.status(503).json({ error: MSG_SIN_RESPALDO });
-    try {
-      const records = await getMediaRecordsFromSheets(forceRefresh);
-      return res.json({
-        success: true,
-        source: 'Google Sheets (DATA!A2:U • Fallback)',
-        postgresConnected: false,
-        postgresError: pgError?.message || 'Error al conectar con PostgreSQL',
-        count: records.length,
-        records
-      });
-    } catch (sheetsError) {
-      return res.status(500).json({
-        error: 'Error al consultar base de datos y fallback',
-        postgresError: pgError?.message,
-        details: String(sheetsError)
-      });
-    }
+    console.error('Error in /api/records:', pgError);
+    return res.status(500).json({
+      error: 'Error al consultar la base de datos',
+      postgresError: pgError?.message || 'Error al conectar con PostgreSQL'
+    });
   }
 });
 
@@ -374,12 +346,6 @@ app.get(['/api/architecture/status', '/architecture/status'], async (req, res) =
     currentPhase: 2,
     activeEngine: dbLabel,
     securityPolicy: 'STRICT_READ_ONLY_ENFORCED',
-    phase1: {
-      name: 'Google Sheets (DATA!A2:U)',
-      status: 'Fallback Activo',
-      table: 'DATA',
-      caching: { strategy: 'In-Memory Stale-While-Revalidate', ttlSeconds: 180 },
-    },
     phase2: {
       name: dbLabel,
       status: postgresInfo?.status === 'connected' ? 'Operativo y Conectado' : 'Configurado',
@@ -470,53 +436,8 @@ app.get(['/api/postgres/records', '/postgres/records'], async (req, res) => {
       records: result.records
     });
   } catch (error: any) {
-    console.warn('Error in /api/postgres/records, attempting fallback to Sheets:', error?.message);
-    if (tieneAlcance(req.sesion)) return res.status(503).json({ error: MSG_SIN_RESPALDO });
-    try {
-      const all = await getMediaRecordsFromSheets();
-      let filtered = [...all];
-      const search = (req.query.search as string || '').trim().toLowerCase();
-      const actores = parseArrayParam(req.query.actores);
-      const medios = parseArrayParam(req.query.medios);
-      const temas = parseArrayParam(req.query.temas);
-      const reporteros = parseArrayParam(req.query.reporteros);
-      const calificaciones = parseArrayParam(req.query.calificaciones);
-      const startDate = req.query.startDate as string;
-      const endDate = req.query.endDate as string;
-      const limit = parseInt(req.query.limit as string, 10) || 3000;
-      const offset = parseInt(req.query.offset as string, 10) || 0;
-
-      if (search) {
-        filtered = filtered.filter(r =>
-          (r.titulo && r.titulo.toLowerCase().includes(search)) ||
-          (r.resumen && r.resumen.toLowerCase().includes(search)) ||
-          (r.actor && r.actor.toLowerCase().includes(search)) ||
-          (r.medio && r.medio.toLowerCase().includes(search))
-        );
-      }
-      if (actores.length > 0) filtered = filtered.filter(r => actores.includes(r.actor));
-      if (medios.length > 0) filtered = filtered.filter(r => medios.includes(r.medio));
-      if (temas.length > 0) filtered = filtered.filter(r => r.tema && temas.includes(r.tema));
-      if (reporteros.length > 0) filtered = filtered.filter(r => reporteros.includes(r.reportero));
-      if (calificaciones.length > 0) filtered = filtered.filter(r => calificaciones.map(c => c.toUpperCase()).includes(r.calificacion.toUpperCase()));
-      if (startDate) filtered = filtered.filter(r => r.fecha >= startDate);
-      if (endDate) filtered = filtered.filter(r => r.fecha <= endDate);
-
-      const paged = filtered.slice(offset, offset + limit);
-      res.json({
-        success: true,
-        engine: 'Google Sheets (Fallback)',
-        readOnly: true,
-        total: filtered.length,
-        count: paged.length,
-        limit,
-        offset,
-        records: paged
-      });
-    } catch (fallbackErr) {
-      console.error('Error in /api/postgres/records:', error);
-      res.status(500).json({ error: error.message });
-    }
+    console.error('Error in /api/postgres/records:', error);
+    res.status(500).json({ error: error.message });
   }
 });
 
@@ -527,11 +448,6 @@ app.get('/api/postgres/stats', async (req, res) => {
     const startDate = req.query.startDate as string;
     const endDate = req.query.endDate as string;
 
-    const parseArrayParam = (val: any): string[] => {
-      if (!val) return [];
-      if (Array.isArray(val)) return val.map(String);
-      return String(val).split(',').map(s => s.trim()).filter(Boolean);
-    };
 
     const actores = parseArrayParam(req.query.actores);
     const medios = parseArrayParam(req.query.medios);
@@ -562,40 +478,8 @@ app.get('/api/postgres/stats', async (req, res) => {
       stats
     });
   } catch (error: any) {
-    console.warn('Error in /api/postgres/stats, attempting fallback:', error?.message);
-    if (tieneAlcance(req.sesion)) return res.status(503).json({ error: MSG_SIN_RESPALDO });
-    try {
-      const all = await getMediaRecordsFromSheets();
-      const pos = all.filter(r => r.calificacion === 'Positiva').length;
-      const neg = all.filter(r => r.calificacion === 'Negativa').length;
-      const neu = all.filter(r => r.calificacion === 'Neutral').length;
-      const total = all.length;
-      const positivePct = total > 0 ? Math.round((pos / total) * 100) : 0;
-      const negativePct = total > 0 ? Math.round((neg / total) * 100) : 0;
-      const neutralPct = total > 0 ? Math.round((neu / total) * 100) : 0;
-
-      res.json({
-        success: true,
-        engine: 'Google Sheets (Fallback)',
-        stats: {
-          totalMenciones: total,
-          positivas: pos,
-          neutrales: neu,
-          negativas: neg,
-          netSentimentScore: positivePct - negativePct,
-          actoresUnicos: new Set(all.map(r => r.actor)).size,
-          mediosUnicos: new Set(all.map(r => r.medio)).size,
-          temasUnicos: new Set(all.map(r => r.tema).filter(Boolean)).size,
-          reporterosUnicos: new Set(all.map(r => r.reportero)).size,
-          positivePct,
-          negativePct,
-          neutralPct,
-        }
-      });
-    } catch {
-      console.error('Error in /api/postgres/stats:', error);
-      res.status(500).json({ error: error.message });
-    }
+    console.error('Error in /api/postgres/stats:', error);
+    res.status(500).json({ error: error.message });
   }
 });
 
@@ -603,11 +487,6 @@ app.get('/api/postgres/stats', async (req, res) => {
 app.get('/api/postgres/filters', async (req, res) => {
   try {
     const forceRefresh = req.query.refresh === 'true';
-    const parseArrayParam = (val: any): string[] => {
-      if (!val) return [];
-      if (Array.isArray(val)) return val.map(String);
-      return String(val).split(',').map(s => s.trim()).filter(Boolean);
-    };
 
     const startDate = (req.query.startDate as string) || undefined;
     const endDate = (req.query.endDate as string) || undefined;
@@ -652,6 +531,35 @@ app.get('/api/postgres/filters', async (req, res) => {
     });
   } catch (error: any) {
     console.error('Error in /api/postgres/filters:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Type-ahead search inside one filter dropdown (names beyond the top 300 of each list).
+// ?campo=actores|medios|reporteros|temas&q=texto plus the same context params as /api/postgres/filters.
+app.get('/api/postgres/filters/buscar', async (req, res) => {
+  try {
+    const campo = String(req.query.campo || '') as CampoBusqueda;
+    if (!['actores', 'medios', 'reporteros', 'temas'].includes(campo)) {
+      return res.status(400).json({ error: 'Parámetro "campo" inválido' });
+    }
+    const q = String(req.query.q || '').slice(0, 120);
+    const items = await buscarOpcionesFiltro(campo, q, {
+      startDate: (req.query.startDate as string) || undefined,
+      endDate: (req.query.endDate as string) || undefined,
+      search: (req.query.search as string) || undefined,
+      estados: parseArrayParam(req.query.estados),
+      municipios: parseArrayParam(req.query.municipios),
+      categorias: parseArrayParam(req.query.categorias),
+      calificaciones: parseArrayParam(req.query.calificaciones) as any,
+      actores: parseArrayParam(req.query.actores),
+      medios: parseArrayParam(req.query.medios),
+      temas: parseArrayParam(req.query.temas),
+      reporteros: parseArrayParam(req.query.reporteros)
+    });
+    res.json({ success: true, campo, items });
+  } catch (error: any) {
+    console.error('Error in /api/postgres/filters/buscar:', error);
     res.status(500).json({ error: error.message });
   }
 });

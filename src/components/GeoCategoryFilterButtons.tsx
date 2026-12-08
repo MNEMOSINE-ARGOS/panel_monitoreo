@@ -398,26 +398,27 @@ export const GeoCategoryFilterButtons: React.FC<GeoCategoryFilterButtonsProps> =
         <button
           type="button"
           onClick={() => setOpenDropdown(openDropdown === 'estados' ? null : 'estados')}
-          className={`flex items-center justify-between gap-2 px-3.5 py-1.5 rounded-full border text-xs font-semibold transition-all cursor-pointer ${
+          aria-haspopup="listbox"
+          className={`flex items-center justify-between gap-2 h-9 px-4 rounded-full border text-[13px] font-semibold tracking-[-0.01em] cursor-pointer transition-[background-color,border-color,color,transform] duration-100 ease-out active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60 motion-reduce:transition-none motion-reduce:active:scale-100 ${
             isSidebar ? 'w-full' : ''
           } ${
             estadosCount > 0
-              ? 'border-cyan-500 bg-cyan-950/80 text-cyan-300 shadow-sm shadow-cyan-500/20'
-              : 'border-slate-700/80 hover:border-cyan-500/60 bg-[#0c1829] dark:bg-[#0c1829] text-slate-200 hover:text-white'
+              ? 'border-cyan-600/30 bg-cyan-600/10 text-cyan-800 dark:border-cyan-400/30 dark:bg-cyan-400/10 dark:text-cyan-200'
+              : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700'
           }`}
         >
           <div className="flex items-center gap-2 truncate">
-            <MapPin className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <MapPin className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-400 shrink-0" />
             <span className="truncate">Estados</span>
             {estadosCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-cyan-500/30 text-cyan-300 text-[10px] font-bold border border-cyan-500/40">
+              <span className="min-w-[1.25rem] h-5 px-1.5 inline-flex items-center justify-center rounded-full bg-cyan-600 text-white text-[11px] font-bold tabular-nums">
                 {estadosCount}
               </span>
             )}
           </div>
           <ChevronDown
             className={`w-3 h-3 text-slate-400 shrink-0 transition-transform ${
-              openDropdown === 'estados' ? 'rotate-180 text-cyan-400' : ''
+              openDropdown === 'estados' ? 'rotate-180 text-cyan-600 dark:text-cyan-400' : ''
             }`}
           />
         </button>
@@ -426,17 +427,17 @@ export const GeoCategoryFilterButtons: React.FC<GeoCategoryFilterButtonsProps> =
           <div
             className={`absolute ${
               isSidebar ? 'left-0 top-full mt-1 w-full sm:w-72' : 'left-0 top-full mt-1.5 w-72'
-            } max-h-80 overflow-hidden flex flex-col rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl p-2.5 z-50 text-slate-100`}
+            } max-h-80 overflow-hidden flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl shadow-slate-900/10 p-2.5 z-50 text-slate-800 dark:text-slate-100`}
           >
-            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-              <span className="text-xs font-bold flex items-center gap-1.5 text-cyan-400">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
+              <span className="text-xs font-bold flex items-center gap-1.5 text-cyan-700 dark:text-cyan-400">
                 <MapPin className="w-3.5 h-3.5" /> Filtrar por Estado
               </span>
               {estadosCount > 0 && (
                 <button
                   type="button"
                   onClick={() => clearFilter('estados')}
-                  className="text-[10px] text-rose-400 hover:underline cursor-pointer"
+                  className="text-[10px] text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
                 >
                   Limpiar ({estadosCount})
                 </button>
@@ -451,7 +452,7 @@ export const GeoCategoryFilterButtons: React.FC<GeoCategoryFilterButtonsProps> =
                   value={estadoSearch}
                   onChange={(e) => setEstadoSearch(e.target.value)}
                   placeholder="Buscar estado o región..."
-                  className="w-full pl-8 pr-3 py-1 text-xs rounded-lg border border-slate-700 bg-slate-800 text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                  className="w-full pl-8 pr-3 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-cyan-500"
                 />
               </div>
             </div>
@@ -463,14 +464,14 @@ export const GeoCategoryFilterButtons: React.FC<GeoCategoryFilterButtonsProps> =
                   return (
                     <label
                       key={est.name}
-                      className="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-slate-800 text-xs text-slate-200 hover:text-white cursor-pointer transition-colors"
+                      className="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white cursor-pointer transition-colors"
                     >
                       <div className="flex items-center gap-2 truncate">
                         <input
                           type="checkbox"
                           checked={isChecked}
                           onChange={() => toggleEstado(est.name)}
-                          className="rounded border-slate-600 text-cyan-500 focus:ring-cyan-500"
+                          className="rounded border-slate-300 dark:border-slate-600 text-cyan-600 focus:ring-cyan-500"
                         />
                         <span className="truncate font-medium">{est.name}</span>
                       </div>
@@ -495,26 +496,27 @@ export const GeoCategoryFilterButtons: React.FC<GeoCategoryFilterButtonsProps> =
         <button
           type="button"
           onClick={() => setOpenDropdown(openDropdown === 'municipios' ? null : 'municipios')}
-          className={`flex items-center justify-between gap-2 px-3.5 py-1.5 rounded-full border text-xs font-semibold transition-all cursor-pointer ${
+          aria-haspopup="listbox"
+          className={`flex items-center justify-between gap-2 h-9 px-4 rounded-full border text-[13px] font-semibold tracking-[-0.01em] cursor-pointer transition-[background-color,border-color,color,transform] duration-100 ease-out active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60 motion-reduce:transition-none motion-reduce:active:scale-100 ${
             isSidebar ? 'w-full' : ''
           } ${
             municipiosCount > 0
-              ? 'border-cyan-500 bg-cyan-950/80 text-cyan-300 shadow-sm shadow-cyan-500/20'
-              : 'border-slate-700/80 hover:border-cyan-500/60 bg-[#0c1829] dark:bg-[#0c1829] text-slate-200 hover:text-white'
+              ? 'border-cyan-600/30 bg-cyan-600/10 text-cyan-800 dark:border-cyan-400/30 dark:bg-cyan-400/10 dark:text-cyan-200'
+              : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700'
           }`}
         >
           <div className="flex items-center gap-2 truncate">
-            <Compass className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <Compass className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-400 shrink-0" />
             <span className="truncate">Municipios</span>
             {municipiosCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-cyan-500/30 text-cyan-300 text-[10px] font-bold border border-cyan-500/40">
+              <span className="min-w-[1.25rem] h-5 px-1.5 inline-flex items-center justify-center rounded-full bg-cyan-600 text-white text-[11px] font-bold tabular-nums">
                 {municipiosCount}
               </span>
             )}
           </div>
           <ChevronDown
             className={`w-3 h-3 text-slate-400 shrink-0 transition-transform ${
-              openDropdown === 'municipios' ? 'rotate-180 text-cyan-400' : ''
+              openDropdown === 'municipios' ? 'rotate-180 text-cyan-600 dark:text-cyan-400' : ''
             }`}
           />
         </button>
@@ -523,17 +525,17 @@ export const GeoCategoryFilterButtons: React.FC<GeoCategoryFilterButtonsProps> =
           <div
             className={`absolute ${
               isSidebar ? 'left-0 top-full mt-1 w-full sm:w-72' : 'left-0 top-full mt-1.5 w-72'
-            } max-h-80 overflow-hidden flex flex-col rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl p-2.5 z-50 text-slate-100`}
+            } max-h-80 overflow-hidden flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl shadow-slate-900/10 p-2.5 z-50 text-slate-800 dark:text-slate-100`}
           >
-            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-              <span className="text-xs font-bold flex items-center gap-1.5 text-cyan-400">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
+              <span className="text-xs font-bold flex items-center gap-1.5 text-cyan-700 dark:text-cyan-400">
                 <Compass className="w-3.5 h-3.5" /> Filtrar por Municipio
               </span>
               {municipiosCount > 0 && (
                 <button
                   type="button"
                   onClick={() => clearFilter('municipios')}
-                  className="text-[10px] text-rose-400 hover:underline cursor-pointer"
+                  className="text-[10px] text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
                 >
                   Limpiar ({municipiosCount})
                 </button>
@@ -548,7 +550,7 @@ export const GeoCategoryFilterButtons: React.FC<GeoCategoryFilterButtonsProps> =
                   value={municipioSearch}
                   onChange={(e) => setMunicipioSearch(e.target.value)}
                   placeholder="Buscar municipio..."
-                  className="w-full pl-8 pr-3 py-1 text-xs rounded-lg border border-slate-700 bg-slate-800 text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                  className="w-full pl-8 pr-3 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-cyan-500"
                 />
               </div>
             </div>
@@ -560,14 +562,14 @@ export const GeoCategoryFilterButtons: React.FC<GeoCategoryFilterButtonsProps> =
                   return (
                     <label
                       key={mun.name}
-                      className="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-slate-800 text-xs text-slate-200 hover:text-white cursor-pointer transition-colors"
+                      className="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white cursor-pointer transition-colors"
                     >
                       <div className="flex items-center gap-2 truncate">
                         <input
                           type="checkbox"
                           checked={isChecked}
                           onChange={() => toggleMunicipio(mun.name)}
-                          className="rounded border-slate-600 text-cyan-500 focus:ring-cyan-500"
+                          className="rounded border-slate-300 dark:border-slate-600 text-cyan-600 focus:ring-cyan-500"
                         />
                         <span className="truncate font-medium">{mun.name}</span>
                       </div>
@@ -592,26 +594,27 @@ export const GeoCategoryFilterButtons: React.FC<GeoCategoryFilterButtonsProps> =
         <button
           type="button"
           onClick={() => setOpenDropdown(openDropdown === 'categorias' ? null : 'categorias')}
-          className={`flex items-center justify-between gap-2 px-3.5 py-1.5 rounded-full border text-xs font-semibold transition-all cursor-pointer ${
+          aria-haspopup="listbox"
+          className={`flex items-center justify-between gap-2 h-9 px-4 rounded-full border text-[13px] font-semibold tracking-[-0.01em] cursor-pointer transition-[background-color,border-color,color,transform] duration-100 ease-out active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60 motion-reduce:transition-none motion-reduce:active:scale-100 ${
             isSidebar ? 'w-full' : ''
           } ${
             categoriasCount > 0
-              ? 'border-cyan-500 bg-cyan-950/80 text-cyan-300 shadow-sm shadow-cyan-500/20'
-              : 'border-slate-700/80 hover:border-cyan-500/60 bg-[#0c1829] dark:bg-[#0c1829] text-slate-200 hover:text-white'
+              ? 'border-cyan-600/30 bg-cyan-600/10 text-cyan-800 dark:border-cyan-400/30 dark:bg-cyan-400/10 dark:text-cyan-200'
+              : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700'
           }`}
         >
           <div className="flex items-center gap-2 truncate">
-            <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <Layers className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-400 shrink-0" />
             <span className="truncate">Categorías</span>
             {categoriasCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-cyan-500/30 text-cyan-300 text-[10px] font-bold border border-cyan-500/40">
+              <span className="min-w-[1.25rem] h-5 px-1.5 inline-flex items-center justify-center rounded-full bg-cyan-600 text-white text-[11px] font-bold tabular-nums">
                 {categoriasCount}
               </span>
             )}
           </div>
           <ChevronDown
             className={`w-3 h-3 text-slate-400 shrink-0 transition-transform ${
-              openDropdown === 'categorias' ? 'rotate-180 text-cyan-400' : ''
+              openDropdown === 'categorias' ? 'rotate-180 text-cyan-600 dark:text-cyan-400' : ''
             }`}
           />
         </button>
@@ -622,17 +625,17 @@ export const GeoCategoryFilterButtons: React.FC<GeoCategoryFilterButtonsProps> =
               isSidebar
                 ? 'left-0 top-full mt-1 w-full sm:w-72'
                 : 'right-0 sm:right-0 sm:left-auto top-full mt-1.5 w-72'
-            } max-h-80 overflow-hidden flex flex-col rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl p-2.5 z-50 text-slate-100`}
+            } max-h-80 overflow-hidden flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl shadow-slate-900/10 p-2.5 z-50 text-slate-800 dark:text-slate-100`}
           >
-            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-              <span className="text-xs font-bold flex items-center gap-1.5 text-cyan-400">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
+              <span className="text-xs font-bold flex items-center gap-1.5 text-cyan-700 dark:text-cyan-400">
                 <Layers className="w-3.5 h-3.5" /> Filtrar por Categoría
               </span>
               {categoriasCount > 0 && (
                 <button
                   type="button"
                   onClick={() => clearFilter('categorias')}
-                  className="text-[10px] text-rose-400 hover:underline cursor-pointer"
+                  className="text-[10px] text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
                 >
                   Limpiar ({categoriasCount})
                 </button>
@@ -647,7 +650,7 @@ export const GeoCategoryFilterButtons: React.FC<GeoCategoryFilterButtonsProps> =
                   value={categoriaSearch}
                   onChange={(e) => setCategoriaSearch(e.target.value)}
                   placeholder="Buscar categoría..."
-                  className="w-full pl-8 pr-3 py-1 text-xs rounded-lg border border-slate-700 bg-slate-800 text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                  className="w-full pl-8 pr-3 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-cyan-500"
                 />
               </div>
             </div>
@@ -659,14 +662,14 @@ export const GeoCategoryFilterButtons: React.FC<GeoCategoryFilterButtonsProps> =
                   return (
                     <label
                       key={cat.name}
-                      className="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-slate-800 text-xs text-slate-200 hover:text-white cursor-pointer transition-colors"
+                      className="flex items-center justify-between px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-xs text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white cursor-pointer transition-colors"
                     >
                       <div className="flex items-center gap-2 truncate">
                         <input
                           type="checkbox"
                           checked={isChecked}
                           onChange={() => toggleCategoria(cat.name)}
-                          className="rounded border-slate-600 text-cyan-500 focus:ring-cyan-500"
+                          className="rounded border-slate-300 dark:border-slate-600 text-cyan-600 focus:ring-cyan-500"
                         />
                         <span className="truncate font-medium">{cat.name}</span>
                       </div>
@@ -692,7 +695,7 @@ export const GeoCategoryFilterButtons: React.FC<GeoCategoryFilterButtonsProps> =
           type="button"
           onClick={clearAll}
           title="Limpiar filtros de estados, municipios y categorías"
-          className="flex items-center gap-1 px-2.5 py-1 text-xs rounded-full text-slate-400 hover:text-rose-400 bg-slate-800/60 hover:bg-rose-950/40 border border-slate-700/60 hover:border-rose-800/60 transition-all cursor-pointer shrink-0"
+          className="flex items-center gap-1 h-9 px-3 text-[13px] font-medium rounded-full text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0 active:scale-[0.97] motion-reduce:active:scale-100"
         >
           <RotateCcw className="w-3 h-3" />
           <span className="text-[11px]">Limpiar</span>

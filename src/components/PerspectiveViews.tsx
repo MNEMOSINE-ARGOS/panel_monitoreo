@@ -31,6 +31,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { GeoCategoryFilterButtons } from './GeoCategoryFilterButtons';
+import { BTN_PRIMARIO, BTN_TINTADO, BTN_EXITO, SEG_CONTENEDOR, segItem, chipItem } from './ui/botones';
 import { FacebookToggle } from './FacebookToggle';
 
 export type PerspectiveMode = 'actores' | 'medios' | 'temas';
@@ -46,6 +47,8 @@ interface PerspectiveEntity {
 
 interface PerspectiveViewsProps {
   initialMode?: PerspectiveMode;
+  /** Avisa el cambio de Actores / Medios / Temas para que el menú lateral marque la misma vista. */
+  onModeChange?: (mode: PerspectiveMode) => void;
   initialDateRange?: { preset: string; start: string; end: string };
   onSelectEntityFilter: (
     type: 'actor' | 'medio' | 'tema',
@@ -62,8 +65,105 @@ interface PerspectiveViewsProps {
   onToggleFacebook?: () => void;
 }
 
+/** Iniciales para el avatar: "Claudia Sheinbaum Pardo" → "CS", "VANGUARDIA" → "VA". */
+function iniciales(nombre: string): string {
+  const palabras = nombre.trim().split(/\s+/).filter((w) => /[\p{L}\d]/u.test(w[0] || ''));
+  if (palabras.length >= 2) return (palabras[0][0] + palabras[1][0]).toUpperCase();
+  return (palabras[0] || nombre).slice(0, 2).toUpperCase();
+}
+
+/** Textos de cada proceso de lectura. */
+// `tinta` es el mismo color de ícono que usa cada vista en el menú lateral (Sidebar.tsx)
+const MODOS: Record<PerspectiveMode, { titulo: string; corto: string; descripcion: string; acota: string; icono: React.ElementType; tinta: string }> = {
+  actores: {
+    titulo: 'Actores',
+    corto: 'Actores',
+    descripcion: 'Seguimiento reputacional individual: balance de opinión, medios que lo cubren y sus notas más recientes.',
+    acota: 'los actores',
+    icono: Users,
+    tinta: 'text-teal-ink dark:text-teal-glow'
+  },
+  medios: {
+    titulo: 'Medios de comunicación',
+    corto: 'Medios',
+    descripcion: 'Línea editorial, reporteros más activos, volumen de notas y tono informativo de cada medio.',
+    acota: 'los medios',
+    icono: Newspaper,
+    tinta: 'text-blue-ink dark:text-blue-glow'
+  },
+  temas: {
+    titulo: 'Temas y agenda pública',
+    corto: 'Temas',
+    descripcion: 'Coyuntura y agenda pública: actores involucrados y medios con mayor cobertura.',
+    acota: 'los temas',
+    icono: Tag,
+    tinta: 'text-gold-ink dark:text-gold-glow'
+  }
+};
+
+const ETIQUETAS_PERIODO: Record<'all' | 'today' | '7d' | '30d' | '60d' | '90d', string> = {
+  all: 'Todo',
+  today: 'Hoy',
+  '7d': '7 días',
+  '30d': '30 días',
+  '60d': '60 días',
+  '90d': '90 días'
+};
+
+const TONOS: Array<{ valor: Calificacion; etiqueta: string; Icono: React.ElementType; activo: string; inactivo: string }> = [
+  {
+    valor: 'Positiva',
+    etiqueta: 'Positivas',
+    Icono: Smile,
+    activo: 'bg-white dark:bg-slate-700 text-teal-ink dark:text-teal-glow',
+    inactivo: 'text-slate-600 dark:text-slate-300 hover:text-teal-ink dark:hover:text-teal-glow'
+  },
+  {
+    valor: 'Neutral',
+    etiqueta: 'Neutrales',
+    Icono: Meh,
+    activo: 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white',
+    inactivo: 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+  },
+  {
+    valor: 'Negativa',
+    etiqueta: 'Negativas',
+    Icono: Frown,
+    activo: 'bg-white dark:bg-slate-700 text-argos-pink',
+    inactivo: 'text-slate-600 dark:text-slate-300 hover:text-argos-pink'
+  }
+];
+
+const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+
+/** "2026-09-08" → "8 sep 2026" (sin pasar por Date, para no mover el día por zona horaria). */
+function fechaCorta(iso?: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
+  if (!m) return iso || '';
+  return `${Number(m[3])} ${MESES[Number(m[2]) - 1]} ${m[1]}`;
+}
+
+function describirPeriodo(r: { preset: string; start: string; end: string }): string {
+  const rango = `${fechaCorta(r.start)} – ${fechaCorta(r.end)}`;
+  switch (r.preset) {
+    case 'all':
+      return 'Todo el histórico de notas';
+    case 'today':
+      return `Hoy, ${fechaCorta(r.end)}`;
+    case '7d':
+    case '30d':
+    case '60d':
+    case '90d':
+      return `Últimos ${r.preset.replace('d', '')} días · ${rango}`;
+    default:
+      if (!r.start && !r.end) return 'Elige las fechas';
+      return `${r.start ? fechaCorta(r.start) : 'Inicio'} – ${r.end ? fechaCorta(r.end) : 'hoy'}`;
+  }
+}
+
 export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
   initialMode = 'actores',
+  onModeChange,
   initialDateRange,
   onSelectEntityFilter,
   onOpenRecord,
@@ -315,144 +415,90 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Top Header & 3-Way Mode Tabs */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 rounded-2xl bg-white/80 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800/80 backdrop-blur-xl shadow-xs">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 text-xs font-bold uppercase tracking-wider border border-cyan-500/20">
-              3 Procesos de Lectura Especializada
-            </span>
-          </div>
-          <h2 className="text-xl font-bold text-slate-900 dark:text-white mt-1">
-            {activeMode === 'actores' && '1. Lectura por Actores Monitoreados'}
-            {activeMode === 'medios' && '2. Lectura por Medios de Comunicación'}
-            {activeMode === 'temas' && '3. Lectura por Temas y Agenda Pública'}
+      {/* Encabezado: proceso de lectura activo y selector Actores / Medios / Temas */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 px-6 py-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800/70">
+        <div className="min-w-0">
+          <p className="text-[13px] font-medium text-slate-500 dark:text-slate-400">Lectura especializada</p>
+          <h2 className="mt-0.5 text-[26px] leading-tight font-semibold tracking-[-0.02em] text-slate-900 dark:text-white">
+            {MODOS[activeMode].titulo}
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            {activeMode === 'actores' && 'Seguimiento reputacional individual, balance de opinión, medios que lo cubren y sus notas más recientes.'}
-            {activeMode === 'medios' && 'Análisis de línea editorial, reporteros más activos, volumen de notas y tono informativo del medio.'}
-            {activeMode === 'temas' && 'Monitoreo de coyuntura y agenda pública, actores involucrados y medios con mayor cobertura.'}
+          <p className="mt-1 text-[13px] leading-relaxed text-slate-500 dark:text-slate-400 max-w-2xl">
+            {MODOS[activeMode].descripcion}
           </p>
         </div>
 
-        {/* 3 Modes Switcher Tabs */}
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700/60 shrink-0 self-start md:self-auto">
-          <button
-            onClick={() => setActiveMode('actores')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              activeMode === 'actores'
-                ? 'bg-white dark:bg-slate-700 text-cyan-600 dark:text-cyan-400 shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            <span>1. Por Actores</span>
-          </button>
-
-          <button
-            onClick={() => setActiveMode('medios')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              activeMode === 'medios'
-                ? 'bg-white dark:bg-slate-700 text-cyan-600 dark:text-cyan-400 shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Newspaper className="w-4 h-4" />
-            <span>2. Por Medios</span>
-          </button>
-
-          <button
-            onClick={() => setActiveMode('temas')}
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              activeMode === 'temas'
-                ? 'bg-white dark:bg-slate-700 text-cyan-600 dark:text-cyan-400 shadow-xs'
-                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Tag className="w-4 h-4" />
-            <span>3. Por Temas</span>
-          </button>
+        <div role="tablist" aria-label="Proceso de lectura" className={`${SEG_CONTENEDOR} shrink-0 self-start md:self-auto`}>
+          {(Object.keys(MODOS) as PerspectiveMode[]).map((m) => {
+            const Icono = MODOS[m].icono;
+            return (
+              <button
+                key={m}
+                type="button"
+                role="tab"
+                aria-selected={activeMode === m}
+                onClick={() => {
+                  setActiveMode(m);
+                  onModeChange?.(m);
+                }}
+                className={segItem(activeMode === m)}
+              >
+                <Icono className={`w-4 h-4 ${MODOS[m].tinta}`} aria-hidden="true" />
+                <span>{MODOS[m].corto}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Date Range / Period Filter & Cobertura Filter Bar */}
-      <div className="relative z-30 flex flex-col gap-3.5 p-4 rounded-2xl bg-white/80 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800/80 backdrop-blur-xl shadow-xs">
-        {/* Row 1: Date Period / Preset Filter */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20 shrink-0">
-              <Calendar className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                  Periodo o Rango de Fechas
-                </span>
-                {dateRange.preset !== 'all' && (
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-600 dark:text-cyan-400 font-semibold border border-cyan-500/30">
-                    Filtro Temporal Activo
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {dateRange.preset === 'all' && 'Analizando todo el histórico de notas (122,264+)'}
-                {dateRange.preset === 'today' && `Mostrando notas registradas hoy (${dateRange.end})`}
-                {dateRange.preset === '7d' && `Últimos 7 días (${dateRange.start} al ${dateRange.end})`}
-                {dateRange.preset === '30d' && `Últimos 30 días (${dateRange.start} al ${dateRange.end})`}
-                {dateRange.preset === '60d' && `Últimos 60 días (${dateRange.start} al ${dateRange.end})`}
-                {dateRange.preset === '90d' && `Últimos 90 días (${dateRange.start} al ${dateRange.end})`}
-                {dateRange.preset === 'custom' && (dateRange.start || dateRange.end ? `Desde ${dateRange.start || 'inicio'} hasta ${dateRange.end || 'hoy'}` : 'Seleccione fechas específicas')}
-              </p>
-            </div>
+      {/* Filtros: Periodo, Cobertura y Tono, una fila por nivel */}
+      <div className="relative z-30 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800/70 divide-y divide-slate-100 dark:divide-slate-800">
+        {/* Periodo */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-6 py-4">
+          <div className="min-w-0">
+            <p className="text-[13px] font-semibold text-slate-900 dark:text-white">Periodo</p>
+            <p className="text-[12px] text-slate-500 dark:text-slate-400">{describirPeriodo(dateRange)}</p>
           </div>
 
-          {/* Date presets & Custom inputs */}
-          <div className="flex flex-wrap items-center gap-1.5 self-start md:self-auto">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(['all', 'today', '7d', '30d', '60d', '90d'] as const).map((p) => {
-              const labels: Record<string, string> = {
-                all: 'Todo',
-                today: 'Hoy',
-                '7d': '7 Días',
-                '30d': '30 Días',
-                '60d': '60 Días',
-                '90d': '90 Días'
-              };
               const isActive = dateRange.preset === p;
               return (
                 <button
                   key={p}
+                  type="button"
+                  aria-pressed={isActive}
                   onClick={() => handleDatePreset(p)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer border ${
-                    isActive
-                      ? 'bg-cyan-600 text-white border-cyan-500 shadow-xs'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-cyan-500/40'
-                  }`}
+                  className={chipItem(isActive)}
                 >
-                  {labels[p]}
+                  {ETIQUETAS_PERIODO[p]}
                 </button>
               );
             })}
 
-            <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200 dark:border-slate-700">
-              <span className="text-[11px] text-slate-400 font-medium">Desde</span>
+            <div className="flex flex-wrap items-center gap-1.5 lg:pl-2 lg:ml-1 lg:border-l border-slate-200 dark:border-slate-700">
+              <label className="sr-only" htmlFor="pv-fecha-desde">Desde</label>
               <input
+                id="pv-fecha-desde"
                 type="date"
                 value={dateRange.start}
                 onChange={(e) => setDateRange((prev) => ({ ...prev, preset: 'custom', start: e.target.value }))}
-                className="px-2 py-1 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                className="h-8 px-3 text-[13px] rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
               />
-              <span className="text-[11px] text-slate-400 font-medium">Hasta</span>
+              <span className="text-[13px] text-slate-400" aria-hidden="true">–</span>
+              <label className="sr-only" htmlFor="pv-fecha-hasta">Hasta</label>
               <input
+                id="pv-fecha-hasta"
                 type="date"
                 value={dateRange.end}
                 onChange={(e) => setDateRange((prev) => ({ ...prev, preset: 'custom', end: e.target.value }))}
-                className="px-2 py-1 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-cyan-500"
+                className="h-8 px-3 text-[13px] rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60"
               />
               {dateRange.preset !== 'all' && (
                 <button
+                  type="button"
                   onClick={() => handleDatePreset('all')}
-                  className="px-2.5 py-1 text-xs rounded-xl text-slate-500 hover:text-rose-500 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                  title="Restablecer a todo el histórico"
+                  className="h-8 px-3 text-[13px] font-medium rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  title="Volver a todo el histórico"
                 >
                   Limpiar
                 </button>
@@ -461,16 +507,14 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
           </div>
         </div>
 
-        {/* Row 2: Cobertura & Categoría Filter Buttons: Estados, Municipios, Categorías */}
+        {/* Cobertura: Estados, Municipios, Categorías */}
         {filters && onFilterChange && (
-          <div className="pt-3 border-t border-slate-200/60 dark:border-slate-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                Filtros de Cobertura y Categoría:
-              </span>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                (Acota {activeMode === 'actores' ? 'los actores' : activeMode === 'medios' ? 'los medios' : 'los temas'} y sus notas)
-              </span>
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-6 py-4">
+            <div className="min-w-0">
+              <p className="text-[13px] font-semibold text-slate-900 dark:text-white">Cobertura</p>
+              <p className="text-[12px] text-slate-500 dark:text-slate-400">
+                Acota {MODOS[activeMode].acota} por territorio y categoría
+              </p>
             </div>
 
             <GeoCategoryFilterButtons
@@ -484,56 +528,32 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
           </div>
         )}
 
-        {/* Row 3: Tono (Positivas, Neutrales, Negativas) */}
+        {/* Tono */}
         {filters && onFilterChange && (
-          <div className="pt-3 border-t border-slate-200/60 dark:border-slate-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Tono:</span>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                (Muestra solo las notas con el tono elegido)
-              </span>
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-6 py-4">
+            <div className="min-w-0">
+              <p className="text-[13px] font-semibold text-slate-900 dark:text-white">Tono</p>
+              <p className="text-[12px] text-slate-500 dark:text-slate-400">Solo notas con el tono elegido</p>
             </div>
 
-            <div className="flex items-center gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/60 self-start sm:self-auto">
-              <button
-                type="button"
-                onClick={() => toggleCalificacion('Positiva')}
-                aria-pressed={filters.calificaciones.includes('Positiva')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                  filters.calificaciones.includes('Positiva')
-                    ? 'bg-argos-teal text-slate-950 shadow-xs font-semibold'
-                    : 'text-teal-ink dark:text-teal-glow hover:bg-argos-teal/15'
-                }`}
-              >
-                <Smile className="w-3.5 h-3.5" />
-                <span>Positivas</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => toggleCalificacion('Neutral')}
-                aria-pressed={filters.calificaciones.includes('Neutral')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                  filters.calificaciones.includes('Neutral')
-                    ? 'bg-slate-600 text-white shadow-xs font-semibold'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-300/40 dark:hover:bg-slate-700/60'
-                }`}
-              >
-                <Meh className="w-3.5 h-3.5" />
-                <span>Neutrales</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => toggleCalificacion('Negativa')}
-                aria-pressed={filters.calificaciones.includes('Negativa')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                  filters.calificaciones.includes('Negativa')
-                    ? 'bg-argos-pink text-white shadow-xs font-semibold'
-                    : 'text-argos-pink hover:bg-argos-pink/10'
-                }`}
-              >
-                <Frown className="w-3.5 h-3.5" />
-                <span>Negativas</span>
-              </button>
+            <div className={`${SEG_CONTENEDOR} self-start lg:self-auto`}>
+              {TONOS.map(({ valor, etiqueta, Icono, activo, inactivo }) => {
+                const on = filters.calificaciones.includes(valor);
+                return (
+                  <button
+                    key={valor}
+                    type="button"
+                    onClick={() => toggleCalificacion(valor)}
+                    aria-pressed={on}
+                    className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-[13px] cursor-pointer select-none transition-[background-color,color] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60 motion-reduce:transition-none ${
+                      on ? `${activo} font-semibold shadow-sm shadow-slate-900/10` : `${inactivo} font-medium`
+                    }`}
+                  >
+                    <Icono className="w-4 h-4" aria-hidden="true" />
+                    <span>{etiqueta}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
@@ -571,7 +591,7 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
             {loading ? (
               <div className="py-12 text-center text-xs text-slate-400 flex flex-col items-center gap-2">
                 <RefreshCw className="w-5 h-5 animate-spin text-cyan-500" />
-                <span>Consultando 122,264 notas...</span>
+                <span>Consultando notas…</span>
               </div>
             ) : currentEntities.length > 0 ? (
               currentEntities.map((ent) => {
@@ -627,31 +647,37 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
           {loadingDeepDive ? (
             <div className="p-12 rounded-2xl bg-white/80 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800/80 text-center flex flex-col items-center justify-center gap-3">
               <RefreshCw className="w-6 h-6 animate-spin text-cyan-500" />
-              <p className="text-xs text-slate-500 font-medium">Analizando perfil detallado en PostgreSQL...</p>
+              <p className="text-xs text-slate-500 font-medium">Analizando perfil…</p>
             </div>
           ) : deepDive ? (
             <>
               {/* Profile Card Header */}
               <div className="p-6 rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800/80 backdrop-blur-xl shadow-xs space-y-5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 rounded-2xl bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20 flex items-center justify-center font-bold text-lg">
-                      {deepDive.name.substring(0, 2).toUpperCase()}
+                <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center gap-4 min-w-0">
+                    <div
+                      aria-hidden="true"
+                      className="w-12 h-12 shrink-0 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 grid place-items-center text-[15px] font-semibold tracking-[-0.01em]"
+                    >
+                      {iniciales(deepDive.name)}
                     </div>
-                    <div>
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
-                        {activeMode === 'actores' && 'Actor Monitoreado'}
-                        {activeMode === 'medios' && 'Medio de Comunicación'}
-                        {activeMode === 'temas' && 'Tema / Asunto Público'}
-                      </span>
-                      <h3 className="text-xl font-bold text-slate-900 dark:text-white">
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-medium text-slate-500 dark:text-slate-400">
+                        {activeMode === 'actores' && 'Actor monitoreado'}
+                        {activeMode === 'medios' && 'Medio de comunicación'}
+                        {activeMode === 'temas' && 'Tema de agenda pública'}
+                      </p>
+                      <h3
+                        className="text-[22px] leading-tight font-semibold tracking-[-0.02em] text-slate-900 dark:text-white truncate"
+                        title={deepDive.name}
+                      >
                         {deepDive.name}
                       </h3>
                     </div>
                   </div>
 
                   {/* Actions: Generar PDF y Ver en Monitor Global */}
-                  <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto no-print-pdf">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 no-print-pdf">
                     {onToggleFacebook && (
                       <FacebookToggle active={Boolean(incluirFacebook)} onToggle={onToggleFacebook} />
                     )}
@@ -659,16 +685,12 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
                       type="button"
                       disabled={generatingPdf}
                       onClick={handleExportPoliticalPdf}
-                      className={`flex items-center gap-2 px-4 py-2 rounded-xl text-white text-xs font-semibold shadow-md transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                        pdfSuccess
-                          ? 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-500/20'
-                          : 'bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 shadow-cyan-500/20'
-                      }`}
+                      className={pdfSuccess ? BTN_EXITO : BTN_PRIMARIO}
                       title="Descargar reporte en PDF exactamente como se visualiza este módulo"
                     >
                       {generatingPdf ? (
                         <>
-                          <RefreshCw className="w-4 h-4 animate-spin" />
+                          <RefreshCw className="w-4 h-4 animate-spin motion-reduce:animate-none" />
                           <span>Generando PDF...</span>
                         </>
                       ) : pdfSuccess ? (
@@ -685,6 +707,7 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => {
                         const typeMap: Record<PerspectiveMode, 'actor' | 'medio' | 'tema'> = {
                           actores: 'actor',
@@ -697,7 +720,7 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
                           dateRange.preset !== 'all' ? dateRange : undefined
                         );
                       }}
-                      className="flex items-center gap-2 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold shadow-xs transition-all cursor-pointer"
+                      className={BTN_TINTADO}
                     >
                       <span>Ver en Monitor Global</span>
                       <ArrowRight className="w-4 h-4" />
@@ -706,32 +729,30 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
                 </div>
 
                 {/* Sub-Navigation Tabs: Gráficos de Análisis Político vs Expediente de Notas */}
-                <div className="no-print-pdf flex flex-wrap items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+                <div className="no-print-pdf border-b border-slate-100 dark:border-slate-800 pb-4">
+                <div role="tablist" aria-label="Vista del detalle" className={SEG_CONTENEDOR}>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={activeDetailTab === 'charts'}
                     onClick={() => setActiveDetailTab('charts')}
-                    className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      activeDetailTab === 'charts'
-                        ? 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white shadow-md shadow-cyan-500/20'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
+                    className={segItem(activeDetailTab === 'charts')}
                   >
                     <BarChart3 className="w-4 h-4" />
-                    <span>📊 Gráficos de Análisis Político & Gubernamental</span>
+                    <span>Gráficos de Análisis Político & Gubernamental</span>
                   </button>
 
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={activeDetailTab === 'notes'}
                     onClick={() => setActiveDetailTab('notes')}
-                    className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                      activeDetailTab === 'notes'
-                        ? 'bg-gradient-to-r from-cyan-600 to-blue-600 text-white shadow-md shadow-cyan-500/20'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
+                    className={segItem(activeDetailTab === 'notes')}
                   >
                     <FileText className="w-4 h-4" />
-                    <span>📰 Expediente de Notas ({deepDive.recentNotes.length})</span>
+                    <span>Expediente de Notas ({deepDive.recentNotes.length})</span>
                   </button>
+                </div>
                 </div>
 
                 {/* Tab 1: Gráficos de Análisis Político & Gubernamental */}
@@ -963,7 +984,7 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     onClick={(e) => e.stopPropagation()}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-600 dark:text-cyan-400 font-semibold text-xs transition-colors"
+                                    className="inline-flex items-center gap-1 h-7 px-3 rounded-full bg-cyan-600/10 hover:bg-cyan-600/15 dark:bg-cyan-400/10 dark:hover:bg-cyan-400/15 text-cyan-800 dark:text-cyan-300 font-semibold text-xs transition-colors active:scale-[0.97] motion-reduce:active:scale-100"
                                     title="Abrir enlace original de la nota"
                                   >
                                     <span>Ver nota</span>

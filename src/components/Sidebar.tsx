@@ -177,7 +177,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={onSync}
               disabled={isSyncing}
               id="sidebar-btn-sync"
-              title="Refrescar datos desde PostgreSQL"
+              title="Actualizar datos"
               className={`w-full flex items-center rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 transition-[background-color,transform] duration-100 active:scale-[0.98] cursor-pointer disabled:opacity-60 ${
                 isCollapsed ? 'p-2.5 justify-center' : 'px-3 py-2.5 gap-2.5'
               }`}
