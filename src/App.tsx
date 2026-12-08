@@ -4,7 +4,7 @@
  * Strictly Read-Only PostgreSQL Integration (122,264+ records)
  */
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LoginPage } from './components/LoginPage';
@@ -139,22 +139,11 @@ const DashboardContent: React.FC = () => {
     });
   }, []);
 
-  // Load records from repository
-  const loadRecords = useCallback(async (refreshFromSource = false) => {
-    try {
-      if (refreshFromSource) {
-        setIsSyncing(true);
-        await repository.syncFromSource(true);
-      }
-      const data = await repository.getRecords();
-      setRecords(data);
-      setConfig(repository.getConfig());
-    } catch (err) {
-      console.error('Error loading records', err);
-    } finally {
-      setIsSyncing(false);
-    }
-  }, []);
+  // Bumped by "Actualizar datos" so the live query below runs again with the cache already cleared.
+  const [refreshKey, setRefreshKey] = useState(0);
+  // Only the newest filter-options answer is applied: when the period changes quickly (30 d → 90 d → Todo)
+  // a slower, older answer arriving last must not overwrite the current one.
+  const filterOptionsSeq = useRef(0);
 
   // Fetch server-level filter options (with counts across all 122k records, reactive to period, category, geo, and sentiment)
   const loadFilterOptions = useCallback(
@@ -174,11 +163,10 @@ const DashboardContent: React.FC = () => {
         search?: string;
       }
     ) => {
+      const seq = ++filterOptionsSeq.current;
       try {
-        const [opts, diag] = await Promise.all([
-          repository.fetchPostgresFilters(force, context),
-          repository.getPostgresDiagnostics()
-        ]);
+        const opts = await repository.fetchPostgresFilters(force, context);
+        if (seq !== filterOptionsSeq.current) return;
         if (opts) {
           // Exclude or sort 'Sin actor'
           const cleanActores = (opts.actores || []).filter(
@@ -193,9 +181,6 @@ const DashboardContent: React.FC = () => {
             municipios: opts.municipios || [],
             categorias: opts.categorias || []
           }));
-        }
-        if (diag && diag.totalRecords) {
-          setTotalDatabaseCount(diag.totalRecords);
         }
       } catch (err) {
         console.error('Error loading filter options:', err);
@@ -311,13 +296,20 @@ const DashboardContent: React.FC = () => {
       isCancelled = true;
       clearTimeout(timer);
     };
-  }, [filters, isAuthenticated, incluirFacebook]);
+  }, [filters, isAuthenticated, incluirFacebook, refreshKey]);
 
+  // Total of notes in the database (also refreshed when the Facebook source is switched). The records,
+  // KPIs and filter options come from the effects above, so nothing else is downloaded here.
+  const primeraCarga = useRef(true);
   useEffect(() => {
     if (isAuthenticated) {
-      setIsBooting(true);
+      const esPrimera = primeraCarga.current;
+      primeraCarga.current = false;
+      if (esPrimera) setIsBooting(true);
       repository.syncFromSource(false).then((res) => {
-        loadRecords(false);
+        setConfig(repository.getConfig());
+        if (res.count > 0) setTotalDatabaseCount(res.count);
+        if (!esPrimera) return;
         const isPg = res.source.toLowerCase().includes('postgres');
         if (isPg) {
           setSyncNotice({
@@ -335,9 +327,8 @@ const DashboardContent: React.FC = () => {
       }).catch((err) => {
         console.error('Initial sync failed', err);
       }).finally(() => setIsBooting(false));
-      loadFilterOptions(false);
     }
-  }, [isAuthenticated, loadRecords, loadFilterOptions]);
+  }, [isAuthenticated, incluirFacebook]);
 
   // Sync action
   const handleToggleFacebook = () => {
@@ -350,9 +341,24 @@ const DashboardContent: React.FC = () => {
     setIsSyncing(true);
     setSyncNotice(null);
     try {
+      if (force) repository.limpiarCache();
       const res = await repository.syncFromSource(force);
-      await loadRecords(false);
-      await loadFilterOptions(true);
+      setConfig(repository.getConfig());
+      if (res.count > 0) setTotalDatabaseCount(res.count);
+      setRefreshKey((k) => k + 1);
+      await loadFilterOptions(force, {
+        startDate: filters.dateRange.start,
+        endDate: filters.dateRange.end,
+        categorias: filters.categorias,
+        estados: filters.estados,
+        municipios: filters.municipios,
+        calificaciones: filters.calificaciones,
+        medios: filters.medios,
+        actores: filters.actores,
+        temas: filters.temas,
+        reporteros: filters.reporteros,
+        search: filters.search
+      });
       setSyncNotice({
         message: `${res.count.toLocaleString('es-MX')} notas disponibles`,
         type: 'success'

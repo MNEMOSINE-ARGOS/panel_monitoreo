@@ -87,10 +87,11 @@ function cargarNombresCanonicos(tabla: string, anterior?: NombresCanonicos): Pro
   const campos: CampoNombre[] = ['Actor', 'Medio', 'Reportero', 'Tema'];
   const promesa = Promise.all(
     campos.map((campo) =>
-      executeReadOnlyQuery<{ k: string; nombre: string }>(`
-        SELECT ${nombreNormSql(`"${campo}"`)} AS k, mode() WITHIN GROUP (ORDER BY BTRIM("${campo}")) AS nombre
+      // Raw GROUP BY (cheap) and the per-key "most frequent spelling" is picked in JS
+      executeReadOnlyQuery<{ v: string; c: string }>(`
+        SELECT "${campo}" AS v, count(*) AS c
         FROM ${tabla}
-        WHERE "${campo}" IS NOT NULL AND BTRIM("${campo}") != ''
+        WHERE "${campo}" IS NOT NULL
         GROUP BY 1
       `)
     )
@@ -98,8 +99,15 @@ function cargarNombresCanonicos(tabla: string, anterior?: NombresCanonicos): Pro
     .then((resultados) => {
       const data = canonicosVacios();
       resultados.forEach((filas, i) => {
+        // Same text up to surrounding/extra spaces counts as one spelling ("Tereso Medina Ramírez " + "Tereso Medina Ramírez")
+        const porTexto = new Map<string, number>();
+        for (const f of filas) {
+          const texto = String(f.v ?? '').replace(/\s+/g, ' ').trim();
+          if (texto) porTexto.set(texto, (porTexto.get(texto) || 0) + (parseInt(f.c, 10) || 0));
+        }
         const mapa = data[campos[i]];
-        for (const f of filas) if (f.k && f.nombre) mapa.set(f.k, String(f.nombre).trim());
+        const filasTexto = Array.from(porTexto, ([v, c]) => ({ v, c }));
+        for (const g of fusionarPorNombre(filasTexto, 'v', ['c'])) mapa.set(g.k, g.crudo);
       });
       canonicosCache.set(tabla, { at: Date.now(), data });
       return data;
@@ -112,6 +120,81 @@ function cargarNombresCanonicos(tabla: string, anterior?: NombresCanonicos): Pro
 
   canonicosEnCurso.set(tabla, promesa);
   return promesa;
+}
+
+/**
+ * Merges rows grouped by the RAW column value into one row per normalized name.
+ *
+ * Grouping by the raw text is a cheap hash aggregate in Postgres; grouping by nombreNormSql() runs
+ * TRANSLATE + REGEXP_REPLACE on every row and was 5-8x slower on the full table. So option lists,
+ * perspectives and KPI distinct counts group raw and merge spellings here instead.
+ * `campoValor` holds the raw value; `numericos` are summed; `excluir` are normalized keys to drop.
+ * The returned `crudo` is the spelling with the highest first numeric (used when no canonical exists).
+ */
+function fusionarPorNombre(
+  filas: Array<Record<string, any>>,
+  campoValor: string,
+  numericos: string[],
+  excluir: string[] = []
+): Array<{ k: string; crudo: string; suma: Record<string, number> }> {
+  const fuera = new Set(excluir);
+  const grupos = new Map<string, { k: string; crudo: string; mejor: number; suma: Record<string, number> }>();
+  for (const f of filas) {
+    const crudo = String(f[campoValor] ?? '').trim();
+    const k = normalizarNombre(crudo);
+    if (!k || fuera.has(k)) continue;
+    let g = grupos.get(k);
+    if (!g) {
+      g = { k, crudo, mejor: -1, suma: Object.fromEntries(numericos.map((n) => [n, 0])) };
+      grupos.set(k, g);
+    }
+    for (const n of numericos) g.suma[n] += parseInt(f[n], 10) || 0;
+    const peso = parseInt(f[numericos[0]], 10) || 0;
+    if (peso > g.mejor) {
+      g.mejor = peso;
+      g.crudo = crudo;
+    }
+  }
+  return Array.from(grupos.values()).map(({ k, crudo, suma }) => ({ k, crudo, suma }));
+}
+
+/** Counts per name for one column under a WHERE clause: raw GROUP BY + merge (see fusionarPorNombre). */
+async function contarPorNombre(
+  campo: CampoNombre,
+  where: string,
+  params: any[],
+  canon: NombresCanonicos,
+  excluir: string[] = []
+): Promise<Array<{ name: string; count: number; k: string }>> {
+  const cond = `${where ? `${where} AND` : 'WHERE'} "${campo}" IS NOT NULL`;
+  const filas = await executeReadOnlyQuery<{ v: string; c: string }>(
+    `SELECT "${campo}" AS v, count(*) AS c FROM ${monitoreoTable()} ${cond} GROUP BY 1`,
+    params
+  );
+  return fusionarPorNombre(filas, 'v', ['c'], excluir)
+    .map((g) => ({ k: g.k, name: nombreCanonico(canon, campo, g.crudo), count: g.suma.c }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'es'));
+}
+
+/** Topic catalog (temas_completo), cached 10 min: it changes rarely and is joined on every option list. */
+let catalogoTemasCache: { at: number; data: Array<{ nombre: string; categoria: string | null; categoria_secundaria: string | null }> } | null = null;
+async function getCatalogoTemas() {
+  if (catalogoTemasCache && Date.now() - catalogoTemasCache.at < CANONICOS_TTL_MS) return catalogoTemasCache.data;
+  const data = await executeReadOnlyQuery<{ nombre: string; categoria: string | null; categoria_secundaria: string | null }>(
+    `SELECT nombre, categoria, categoria_secundaria FROM temas_completo WHERE nombre IS NOT NULL AND BTRIM(nombre) != ''`
+  );
+  catalogoTemasCache = { at: Date.now(), data };
+  return data;
+}
+
+/** Official category names (categorias_tema), cached 10 min. */
+let categoriasCache: { at: number; data: string[] } | null = null;
+async function getCategoriasOficiales(): Promise<string[]> {
+  if (categoriasCache && Date.now() - categoriasCache.at < CANONICOS_TTL_MS) return categoriasCache.data;
+  const filas = await executeReadOnlyQuery<{ nombre: string }>(`SELECT nombre FROM categorias_tema WHERE nombre IS NOT NULL`);
+  const data = Array.from(new Set(filas.map((f) => String(f.nombre).trim()).filter(Boolean)));
+  categoriasCache = { at: Date.now(), data };
+  return data;
 }
 
 /** Display name for a raw value: its canonical spelling, or the trimmed value if unknown. */
@@ -616,10 +699,12 @@ export function buildWhereClauses(
 
 // Listing columns: everything except the heavy free-text fields (Contexto ~3KB/row, Fragmento ~0.6KB/row),
 // which are loaded on demand through getPostgresRecordDetails().
+// Columns sent for list views. Usuario, Fuente, createdAt and updatedAt are not shown anywhere and
+// were ~8% of every 3,000-note page; Contexto and Fragmento are loaded on demand (getRecordDetails).
 const LIST_COLUMNS = [
-  'id', 'Fecha', 'Usuario', 'Titulo', 'Dependencia', 'Region', 'Calificacion', 'Medio', 'Reportero',
-  'Fuente', 'Actor', 'Tema', 'Tipo', 'Link', 'Resumen', 'Personajes', 'Instituciones', 'Municipio',
-  'Estado', 'createdAt', 'updatedAt', 'Categoria'
+  'id', 'Fecha', 'Titulo', 'Dependencia', 'Region', 'Calificacion', 'Medio', 'Reportero',
+  'Actor', 'Tema', 'Tipo', 'Link', 'Resumen', 'Personajes', 'Instituciones', 'Municipio',
+  'Estado', 'Categoria'
 ].map((c) => `"${c}"`).join(', ');
 
 /**
@@ -713,16 +798,26 @@ export async function getPostgresKPIStats(options: PostgresQueryOptions = {}): P
       COUNT(*) AS total,
       COUNT(CASE WHEN UPPER("Calificacion") LIKE '%POSITIV%' THEN 1 END) AS positivas,
       COUNT(CASE WHEN UPPER("Calificacion") LIKE '%NEGATIV%' THEN 1 END) AS negativas,
-      COUNT(CASE WHEN UPPER("Calificacion") NOT LIKE '%POSITIV%' AND UPPER("Calificacion") NOT LIKE '%NEGATIV%' THEN 1 END) AS neutrales,
-      COUNT(DISTINCT ${N_ACTOR}) AS actores_unicos,
-      COUNT(DISTINCT ${N_MEDIO}) AS medios_unicos,
-      COUNT(DISTINCT ${N_TEMA}) AS temas_unicos,
-      COUNT(DISTINCT ${N_REPORTERO}) AS reporteros_unicos
+      COUNT(CASE WHEN UPPER("Calificacion") NOT LIKE '%POSITIV%' AND UPPER("Calificacion") NOT LIKE '%NEGATIV%' THEN 1 END) AS neutrales
     FROM ${monitoreoTable()}
     ${whereSql}
   `;
 
-  const res = await executeReadOnlyQuery<any>(statsSql, params);
+  // Distinct names per column: raw GROUP BY (hash aggregate) + normalized count in JS. COUNT(DISTINCT expr)
+  // sorts every row and took 1-4 s on the full table; this takes ~0.2 s.
+  const unicos = (campo: CampoNombre) =>
+    executeReadOnlyQuery<{ v: string }>(
+      `SELECT "${campo}" AS v FROM ${monitoreoTable()} ${whereSql ? `${whereSql} AND` : 'WHERE'} "${campo}" IS NOT NULL GROUP BY 1`,
+      params
+    ).then((filas) => new Set(filas.map((f) => normalizarNombre(f.v)).filter(Boolean)).size);
+
+  const [res, actoresUnicos, mediosUnicos, temasUnicos, reporterosUnicos] = await Promise.all([
+    executeReadOnlyQuery<any>(statsSql, params),
+    unicos('Actor'),
+    unicos('Medio'),
+    unicos('Tema'),
+    unicos('Reportero')
+  ]);
   const row = res[0] || {};
 
   const total = parseInt(row.total || '0', 10);
@@ -741,10 +836,10 @@ export async function getPostgresKPIStats(options: PostgresQueryOptions = {}): P
     neutrales: neu,
     negativas: neg,
     netSentimentScore,
-    actoresUnicos: parseInt(row.actores_unicos || '0', 10),
-    mediosUnicos: parseInt(row.medios_unicos || '0', 10),
-    temasUnicos: parseInt(row.temas_unicos || '0', 10),
-    reporterosUnicos: parseInt(row.reporteros_unicos || '0', 10),
+    actoresUnicos,
+    mediosUnicos,
+    temasUnicos,
+    reporterosUnicos,
     positivePct,
     negativePct,
     neutralPct,
@@ -889,18 +984,16 @@ export async function getPostgresFilterOptions(
   // 1. Actores: scoped to period, category, geo, and sentiment
   const { sql: actorWhere, params: actorParams } = buildWhereClauses(ctx, 'actores');
   const actorCond = actorWhere
-    ? `${actorWhere} AND "Actor" IS NOT NULL AND BTRIM("Actor") != '' AND ${N_ACTOR} != '${SIN_ACTOR}'`
-    : `WHERE "Actor" IS NOT NULL AND BTRIM("Actor") != '' AND ${N_ACTOR} != '${SIN_ACTOR}'`;
+    ? `${actorWhere} AND BTRIM("Actor") != ''`
+    : `WHERE BTRIM("Actor") != ''`;
 
   // 2. Medios: scoped to period, category, geo, and sentiment
   const { sql: medioWhere, params: medioParams } = buildWhereClauses(ctx, 'medios');
   const medioCond = medioWhere
-    ? `${medioWhere} AND "Medio" IS NOT NULL AND TRIM("Medio") != ''`
-    : `WHERE "Medio" IS NOT NULL AND TRIM("Medio") != ''`;
+    ? `${medioWhere} AND BTRIM("Medio") != ''`
+    : `WHERE BTRIM("Medio") != ''`;
 
-  // 3. Temas: scoped to period, category, geo, and sentiment
-  let temasQuery = '';
-  let temasQueryParams: any[] = [];
+  // 3. Temas: counts per raw "Tema" (merged by normalized name in JS), matched to the catalog
   const hasMediosFilter = Boolean(ctx.medios && ctx.medios.length > 0);
   const hasActorFilter = Boolean(ctx.actores && ctx.actores.length > 0);
   const hasActiveFilterScope = Boolean(
@@ -912,99 +1005,15 @@ export async function getPostgresFilterOptions(
     (ctx.municipios && ctx.municipios.length > 0) ||
     (ctx.calificaciones && ctx.calificaciones.length > 0)
   );
-
-  if (ctx.categorias && ctx.categorias.length > 0) {
-    const uppercaseCats = ctx.categorias.map((c) => String(c).trim().toUpperCase());
-    const { sql: temaWhere, params: temaParams } = buildWhereClauses(ctx, 'temas_and_categorias', 2);
-    const monitoreoCond = temaWhere
-      ? `${temaWhere} AND "Tema" IS NOT NULL AND TRIM("Tema") != ''`
-      : `WHERE "Tema" IS NOT NULL AND TRIM("Tema") != ''`;
-
-    temasQuery = `
-      SELECT 
-        tc.nombre as name,
-        tc.categoria as "categoria",
-        tc.categoria_secundaria as "categoriaSecundaria",
-        COALESCE(m_counts.count, 0)::text as count,
-        (UPPER(TRIM(tc.categoria)) = ANY($1::text[])) as is_primary,
-        (UPPER(TRIM(tc.categoria_secundaria)) = ANY($1::text[])) as is_secondary
-      FROM temas_completo tc
-      ${hasActiveFilterScope ? 'JOIN' : 'LEFT JOIN'} (
-        SELECT ${N_TEMA} as tema_key, count(*) as count
-        FROM ${monitoreoTable()}
-        ${monitoreoCond}
-        GROUP BY 1
-      ) m_counts ON ${nombreNormSql('tc.nombre')} = m_counts.tema_key
-      WHERE (
-        UPPER(TRIM(tc.categoria)) = ANY($1::text[]) OR 
-        UPPER(TRIM(tc.categoria_secundaria)) = ANY($1::text[])
-      )
-      ${hasActiveFilterScope ? 'AND m_counts.count > 0' : ''}
-      ORDER BY is_primary DESC, COALESCE(m_counts.count, 0) DESC, tc.nombre ASC
-    `;
-    temasQueryParams = [uppercaseCats, ...temaParams];
-  } else if (hasActiveFilterScope) {
-    // When an actor, medio, or period is selected (without category), show only the temas present in those notes
-    const { sql: temaWhere, params: temaParams } = buildWhereClauses(ctx, 'temas');
-    const mCond = temaWhere
-      ? `${temaWhere
-          .replaceAll('"Fecha"', 'm."Fecha"')
-          .replaceAll('"Actor"', 'm."Actor"')
-          .replaceAll('"Medio"', 'm."Medio"')
-          .replaceAll('"Calificacion"', 'm."Calificacion"')
-          .replaceAll('"Estado"', 'm."Estado"')
-          .replaceAll('"Region"', 'm."Region"')
-          .replaceAll('"Municipio"', 'm."Municipio"')} AND m."Tema" IS NOT NULL AND TRIM(m."Tema") != ''`
-      : `WHERE m."Tema" IS NOT NULL AND TRIM(m."Tema") != ''`;
-
-    temasQuery = `
-      SELECT 
-        ${nombreNormSql('m."Tema"')} as k,
-        mode() WITHIN GROUP (ORDER BY BTRIM(m."Tema")) as name,
-        MAX(tc.categoria) as "categoria",
-        MAX(tc.categoria_secundaria) as "categoriaSecundaria",
-        count(*)::text as count,
-        true as is_primary,
-        false as is_secondary
-      FROM ${monitoreoTable()} m
-      LEFT JOIN temas_completo tc ON UPPER(TRIM(m."Tema")) = UPPER(TRIM(tc.nombre))
-      ${mCond}
-      GROUP BY 1
-      ORDER BY count(*) DESC, 2 ASC
-      LIMIT 250
-    `;
-    temasQueryParams = temaParams;
-  } else {
-    const { sql: temaWhere, params: temaParams } = buildWhereClauses(ctx, 'temas');
-    const monitoreoCond = temaWhere
-      ? `${temaWhere} AND "Tema" IS NOT NULL AND TRIM("Tema") != ''`
-      : `WHERE "Tema" IS NOT NULL AND TRIM("Tema") != ''`;
-
-    temasQuery = `
-      SELECT 
-        tc.nombre as name,
-        tc.categoria as "categoria",
-        tc.categoria_secundaria as "categoriaSecundaria",
-        COALESCE(m_counts.count, 0)::text as count,
-        true as is_primary,
-        false as is_secondary
-      FROM temas_completo tc
-      LEFT JOIN (
-        SELECT ${N_TEMA} as tema_key, count(*) as count
-        FROM ${monitoreoTable()}
-        ${monitoreoCond}
-        GROUP BY 1
-      ) m_counts ON ${nombreNormSql('tc.nombre')} = m_counts.tema_key
-      ORDER BY COALESCE(m_counts.count, 0) DESC, tc.nombre ASC
-    `;
-    temasQueryParams = temaParams;
-  }
+  const temaCats = (ctx.categorias || []).map((c) => String(c).trim().toUpperCase());
+  // With categories selected the category is applied through the catalog, not as a WHERE on the notes
+  const { sql: temaWhere, params: temaParams } = buildWhereClauses(ctx, temaCats.length > 0 ? 'temas_and_categorias' : 'temas');
 
   // 4. Reporteros: scoped to period, category, geo, and sentiment
   const { sql: repWhere, params: repParams } = buildWhereClauses(ctx, 'reporteros');
   const repCond = repWhere
-    ? `${repWhere} AND "Reportero" IS NOT NULL AND BTRIM("Reportero") != '' AND ${N_REPORTERO} != '${REDACCION}'`
-    : `WHERE "Reportero" IS NOT NULL AND BTRIM("Reportero") != '' AND ${N_REPORTERO} != '${REDACCION}'`;
+    ? `${repWhere} AND BTRIM("Reportero") != ''`
+    : `WHERE BTRIM("Reportero") != ''`;
 
   // 5. Estados: scoped to period, category, and sentiment
   const { sql: estWhere, params: estParams } = buildWhereClauses(ctx, 'estados');
@@ -1018,88 +1027,23 @@ export async function getPostgresFilterOptions(
     ? `${munWhere} AND "Municipio" IS NOT NULL AND TRIM("Municipio") != ''`
     : `WHERE "Municipio" IS NOT NULL AND TRIM("Municipio") != ''`;
 
-  // 7. Categorias: ONLY official categories from categorias_tema (scoped to active filters)
+  // 7. Categorias: ONLY official categories from categorias_tema (scoped to active filters).
+  // A note counts for its own "Categoria" when it has one; otherwise for the primary and secondary
+  // category of its topic in the catalog. Grouped raw by (Categoria, Tema) and resolved in JS:
+  // the former 3-way UNION with text joins took ~1 s.
   const { sql: catWhere, params: catParams } = buildWhereClauses(ctx, 'categorias');
-  const directCatCond = catWhere
-    ? `${catWhere} AND "Categoria" IS NOT NULL AND TRIM("Categoria") != ''`
-    : `WHERE "Categoria" IS NOT NULL AND TRIM("Categoria") != ''`;
 
-  const mCatWhere = catWhere
-    ? catWhere
-        .replaceAll('"Fecha"', 'm."Fecha"')
-        .replaceAll('"Actor"', 'm."Actor"')
-        .replaceAll('"Medio"', 'm."Medio"')
-        .replaceAll('"Calificacion"', 'm."Calificacion"')
-        .replaceAll('"Estado"', 'm."Estado"')
-        .replaceAll('"Region"', 'm."Region"')
-        .replaceAll('"Municipio"', 'm."Municipio"')
-        .replaceAll('"Tema"', 'm."Tema"')
-    : '';
-
-  const joinedCatCond = mCatWhere
-    ? `${mCatWhere} AND (m."Categoria" IS NULL OR TRIM(m."Categoria") = '')`
-    : `WHERE (m."Categoria" IS NULL OR TRIM(m."Categoria") = '')`;
-
-  const categoriasQuery = `
-    SELECT 
-      ct.nombre as name,
-      COALESCE(SUM(sub.cnt), 0)::text as count
-    FROM categorias_tema ct
-    LEFT JOIN (
-      SELECT UPPER(TRIM("Categoria")) as cat_name, count(*) as cnt
-      FROM ${monitoreoTable()}
-      ${directCatCond}
-      GROUP BY UPPER(TRIM("Categoria"))
-      
-      UNION ALL
-      
-      SELECT UPPER(TRIM(tc.categoria)) as cat_name, count(*) as cnt
-      FROM ${monitoreoTable()} m
-      JOIN temas_completo tc ON UPPER(TRIM(m."Tema")) = UPPER(TRIM(tc.nombre))
-      ${joinedCatCond}
-        AND tc.categoria IS NOT NULL
-      GROUP BY UPPER(TRIM(tc.categoria))
-
-      UNION ALL
-
-      SELECT UPPER(TRIM(tc.categoria_secundaria)) as cat_name, count(*) as cnt
-      FROM ${monitoreoTable()} m
-      JOIN temas_completo tc ON UPPER(TRIM(m."Tema")) = UPPER(TRIM(tc.nombre))
-      ${joinedCatCond}
-        AND tc.categoria_secundaria IS NOT NULL
-      GROUP BY UPPER(TRIM(tc.categoria_secundaria))
-    ) sub ON UPPER(TRIM(ct.nombre)) = sub.cat_name
-    GROUP BY ct.id, ct.nombre
-    ORDER BY count DESC
-  `;
-
-  const [canon, actoresRes, mediosRes, temasRes, reporterosRes, estadosRes, municipiosRes, categoriasRes] = await Promise.all([
-    getNombresCanonicos(),
-    executeReadOnlyQuery<{ name: string; count: string }>(`
-      SELECT ${N_ACTOR} as k, mode() WITHIN GROUP (ORDER BY BTRIM("Actor")) as name, count(*) as count
-      FROM ${monitoreoTable()}
-      ${actorCond}
-      GROUP BY 1
-      ORDER BY count DESC
-      LIMIT 300
-    `, actorParams).catch(() => [] as any),
-    executeReadOnlyQuery<{ name: string; count: string }>(`
-      SELECT ${N_MEDIO} as k, mode() WITHIN GROUP (ORDER BY BTRIM("Medio")) as name, count(*) as count
-      FROM ${monitoreoTable()}
-      ${medioCond}
-      GROUP BY 1
-      ORDER BY count DESC
-      LIMIT 300
-    `, medioParams).catch(() => [] as any),
-    executeReadOnlyQuery<any>(temasQuery, temasQueryParams).catch(() => [] as any),
-    executeReadOnlyQuery<{ name: string; count: string }>(`
-      SELECT ${N_REPORTERO} as k, mode() WITHIN GROUP (ORDER BY BTRIM("Reportero")) as name, count(*) as count
-      FROM ${monitoreoTable()}
-      ${repCond}
-      GROUP BY 1
-      ORDER BY count DESC
-      LIMIT 300
-    `, repParams).catch(() => [] as any),
+  const canon = await getNombresCanonicos();
+  const temaCond = `${temaWhere ? `${temaWhere} AND` : 'WHERE'} "Tema" IS NOT NULL AND BTRIM("Tema") != ''`;
+  const [actoresList, mediosList, temasConteo, catalogo, reporterosList, estadosRes, municipiosRes, categoriasRes, categoriasTabla] = await Promise.all([
+    contarPorNombre('Actor', actorCond, actorParams, canon, [SIN_ACTOR]).catch(() => []),
+    contarPorNombre('Medio', medioCond, medioParams, canon).catch(() => []),
+    executeReadOnlyQuery<{ v: string; c: string }>(
+      `SELECT "Tema" AS v, count(*) AS c FROM ${monitoreoTable()} ${temaCond} GROUP BY 1`,
+      temaParams
+    ).catch(() => [] as Array<{ v: string; c: string }>),
+    getCatalogoTemas().catch(() => [] as Array<{ nombre: string; categoria: string | null; categoria_secundaria: string | null }>),
+    contarPorNombre('Reportero', repCond, repParams, canon, [REDACCION]).catch(() => []),
     executeReadOnlyQuery<{ name: string; count: string }>(`
       SELECT COALESCE(NULLIF(TRIM("Estado"), ''), NULLIF(TRIM("Region"), '')) as name, count(*) as count
       FROM ${monitoreoTable()}
@@ -1116,39 +1060,99 @@ export async function getPostgresFilterOptions(
       ORDER BY count DESC
       LIMIT 250
     `, munParams).catch(() => [] as any),
-    executeReadOnlyQuery<{ name: string; count: string }>(categoriasQuery, catParams).catch(() => [] as any),
+    executeReadOnlyQuery<{ cat: string | null; tema: string | null; c: string }>(
+      `SELECT "Categoria" AS cat, "Tema" AS tema, count(*) AS c FROM ${monitoreoTable()} ${catWhere} GROUP BY 1, 2`,
+      catParams
+    ).catch(() => [] as Array<{ cat: string | null; tema: string | null; c: string }>),
+    getCategoriasOficiales().catch(() => [] as string[]),
   ]);
 
+  // Temas: counts by normalized name; names and categories from the catalog when the topic is in it
+  const temaCounts = new Map(
+    fusionarPorNombre(temasConteo, 'v', ['c']).map((g) => [g.k, { crudo: g.crudo, count: g.suma.c }])
+  );
+  const catPorClave = new Map<string, { nombre: string; categoria: string | null; categoria_secundaria: string | null }>();
+  for (const t of catalogo) {
+    const k = normalizarNombre(t.nombre);
+    if (k && !catPorClave.has(k)) catPorClave.set(k, t);
+  }
+  type TemaOpcion = { name: string; count: number; categoria?: string; categoriaSecundaria: string | null; isPrimary: boolean; isSecondary: boolean };
+  const desdeCatalogo = (k: string, t: { nombre: string; categoria: string | null; categoria_secundaria: string | null }, isPrimary: boolean, isSecondary: boolean): TemaOpcion => ({
+    name: String(t.nombre).trim(),
+    count: temaCounts.get(k)?.count || 0,
+    categoria: t.categoria ? String(t.categoria).trim() : undefined,
+    categoriaSecundaria: t.categoria_secundaria ? String(t.categoria_secundaria).trim() : null,
+    isPrimary,
+    isSecondary
+  });
+  let temas: TemaOpcion[];
+  if (temaCats.length > 0) {
+    const enCats = (v: string | null) => Boolean(v) && temaCats.includes(String(v).trim().toUpperCase());
+    temas = Array.from(catPorClave.entries())
+      .filter(([, t]) => enCats(t.categoria) || enCats(t.categoria_secundaria))
+      .map(([k, t]) => desdeCatalogo(k, t, enCats(t.categoria), enCats(t.categoria_secundaria)))
+      .filter((t) => !hasActiveFilterScope || t.count > 0)
+      .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || b.count - a.count || a.name.localeCompare(b.name, 'es'));
+  } else if (hasActiveFilterScope) {
+    // Only the topics present in the scoped notes (catalog or not), top 250
+    temas = Array.from(temaCounts.entries())
+      .map(([k, v]) => {
+        const t = catPorClave.get(k);
+        return {
+          name: nombreCanonico(canon, 'Tema', v.crudo),
+          count: v.count,
+          categoria: t?.categoria ? String(t.categoria).trim() : undefined,
+          categoriaSecundaria: t?.categoria_secundaria ? String(t.categoria_secundaria).trim() : null,
+          isPrimary: true,
+          isSecondary: false
+        };
+      })
+      .filter((t) => t.count > 0)
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'es'))
+      .slice(0, 250);
+  } else {
+    temas = Array.from(catPorClave.entries())
+      .map(([k, t]) => desdeCatalogo(k, t, true, false))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'es'));
+  }
+
+  const porCategoria = new Map<string, number>();
+  const sumarCategoria = (c: string | null | undefined, n: number) => {
+    const clave = String(c || '').trim().toUpperCase();
+    if (clave) porCategoria.set(clave, (porCategoria.get(clave) || 0) + n);
+  };
+  for (const r of categoriasRes) {
+    const n = parseInt(r.c, 10) || 0;
+    if (r.cat && String(r.cat).trim()) {
+      sumarCategoria(r.cat, n);
+    } else {
+      const t = catPorClave.get(normalizarNombre(r.tema));
+      if (t) {
+        sumarCategoria(t.categoria, n);
+        sumarCategoria(t.categoria_secundaria, n);
+      }
+    }
+  }
+  const categorias = categoriasTabla
+    .map((nombre) => ({ name: String(nombre).trim(), count: porCategoria.get(String(nombre).trim().toUpperCase()) || 0 }))
+    .filter((r) => r.name && isCategoriaOficial(r.name) && (!hasActiveFilterScope || r.count > 0))
+    .sort((a, b) => b.count - a.count);
+
+  const sinClave = (l: Array<{ name: string; count: number; k: string }>) =>
+    l.filter((r) => !hasActiveFilterScope || r.count > 0).slice(0, 300).map(({ name, count }) => ({ name, count }));
+
   const result = {
-    actores: (actoresRes || [])
-      .filter((r: any) => r && r.name && (!hasActiveFilterScope || (parseInt(r.count, 10) || 0) > 0))
-      .map((r: any) => ({ name: nombreCanonico(canon, 'Actor', r.name), count: parseInt(r.count, 10) || 0 })),
-    medios: (mediosRes || [])
-      .filter((r: any) => r && r.name && (!hasActiveFilterScope || (parseInt(r.count, 10) || 0) > 0))
-      .map((r: any) => ({ name: nombreCanonico(canon, 'Medio', r.name), count: parseInt(r.count, 10) || 0 })),
-    temas: (temasRes || [])
-      .filter((r: any) => r && r.name && (!hasActiveFilterScope || (parseInt(r.count, 10) || 0) > 0))
-      .map((r: any) => ({
-        // Catalog-based branches return the catalog name (no k); the scoped branch returns the data spelling
-        name: r.k ? nombreCanonico(canon, 'Tema', r.name) : String(r.name).trim(),
-        count: parseInt(r.count, 10) || 0,
-        categoria: r.categoria ? String(r.categoria).trim() : undefined,
-        categoriaSecundaria: r.categoriaSecundaria ? String(r.categoriaSecundaria).trim() : null,
-        isPrimary: Boolean(r.is_primary),
-        isSecondary: Boolean(r.is_secondary)
-      })),
-    reporteros: (reporterosRes || [])
-      .filter((r: any) => r && r.name && (!hasActiveFilterScope || (parseInt(r.count, 10) || 0) > 0))
-      .map((r: any) => ({ name: nombreCanonico(canon, 'Reportero', r.name), count: parseInt(r.count, 10) || 0 })),
+    actores: sinClave(actoresList),
+    medios: sinClave(mediosList),
+    temas,
+    reporteros: sinClave(reporterosList),
     estados: (estadosRes || [])
       .filter((r: any) => r && r.name && (!hasActiveFilterScope || (parseInt(r.count, 10) || 0) > 0))
       .map((r: any) => ({ name: String(r.name).trim(), count: parseInt(r.count, 10) || 0 })),
     municipios: (municipiosRes || [])
       .filter((r: any) => r && r.name && (!hasActiveFilterScope || (parseInt(r.count, 10) || 0) > 0))
       .map((r: any) => ({ name: String(r.name).trim(), count: parseInt(r.count, 10) || 0 })),
-    categorias: (categoriasRes || [])
-      .filter((r: any) => r && r.name && isCategoriaOficial(r.name) && (!hasActiveFilterScope || (parseInt(r.count, 10) || 0) > 0))
-      .map((r: any) => ({ name: String(r.name).trim(), count: parseInt(r.count, 10) || 0 })),
+    categorias,
   };
 
   filterCache.set(cacheKey, { time: now, data: result });
@@ -1338,23 +1342,19 @@ export async function getPerspectiveSummaries(
     getNombresCanonicos(),
     executeReadOnlyQuery<any>(`
       SELECT 
-        ${N_ACTOR} as k,
-        mode() WITHIN GROUP (ORDER BY BTRIM("Actor")) as name,
+        "Actor" as name,
         count(*) as total,
         COUNT(CASE WHEN UPPER("Calificacion") LIKE '%POSITIV%' THEN 1 END) as pos,
         COUNT(CASE WHEN UPPER("Calificacion") LIKE '%NEGATIV%' THEN 1 END) as neg,
         COUNT(CASE WHEN UPPER("Calificacion") NOT LIKE '%POSITIV%' AND UPPER("Calificacion") NOT LIKE '%NEGATIV%' THEN 1 END) as neu
       FROM ${monitoreoTable()}
-      WHERE "Actor" IS NOT NULL AND BTRIM("Actor") != '' AND ${N_ACTOR} != '${SIN_ACTOR}'
+      WHERE "Actor" IS NOT NULL AND BTRIM("Actor") != ''
       ${extraSql}
       GROUP BY 1
-      ORDER BY total DESC
-      LIMIT 25
     `, queryParams),
     executeReadOnlyQuery<any>(`
       SELECT 
-        ${N_MEDIO} as k,
-        mode() WITHIN GROUP (ORDER BY BTRIM("Medio")) as name,
+        "Medio" as name,
         count(*) as total,
         COUNT(CASE WHEN UPPER("Calificacion") LIKE '%POSITIV%' THEN 1 END) as pos,
         COUNT(CASE WHEN UPPER("Calificacion") LIKE '%NEGATIV%' THEN 1 END) as neg,
@@ -1363,13 +1363,10 @@ export async function getPerspectiveSummaries(
       WHERE "Medio" IS NOT NULL AND TRIM("Medio") != ''
       ${extraSql}
       GROUP BY 1
-      ORDER BY total DESC
-      LIMIT 25
     `, queryParams),
     executeReadOnlyQuery<any>(`
       SELECT 
-        ${N_TEMA} as k,
-        mode() WITHIN GROUP (ORDER BY BTRIM("Tema")) as name,
+        "Tema" as name,
         count(*) as total,
         COUNT(CASE WHEN UPPER("Calificacion") LIKE '%POSITIV%' THEN 1 END) as pos,
         COUNT(CASE WHEN UPPER("Calificacion") LIKE '%NEGATIV%' THEN 1 END) as neg,
@@ -1378,12 +1375,18 @@ export async function getPerspectiveSummaries(
       WHERE "Tema" IS NOT NULL AND TRIM("Tema") != ''
       ${extraSql}
       GROUP BY 1
-      ORDER BY total DESC
-      LIMIT 25
     `, queryParams)
   ]);
 
-  const mapEntity = (campo: CampoNombre) => (row: any): PerspectiveEntity => {
+  // Rows come grouped by the raw value: merge spellings, then keep the top 25 by volume
+  const top25 = (campo: CampoNombre, filas: any[], excluir: string[] = []) =>
+    fusionarPorNombre(filas, 'name', ['total', 'pos', 'neg', 'neu'], excluir)
+      .map((g) => ({ name: g.crudo, total: g.suma.total, pos: g.suma.pos, neg: g.suma.neg, neu: g.suma.neu }))
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 25)
+      .map(mapEntity(campo));
+
+  function mapEntity(campo: CampoNombre) { return (row: any): PerspectiveEntity => {
     const total = parseInt(row.total || '0', 10);
     const pos = parseInt(row.pos || '0', 10);
     const neg = parseInt(row.neg || '0', 10);
@@ -1398,12 +1401,12 @@ export async function getPerspectiveSummaries(
       neg,
       netSentiment: posPct - negPct,
     };
-  };
+  }; }
 
   const results: PerspectiveSummaries = {
-    actores: actoresRes.map(mapEntity('Actor')),
-    medios: mediosRes.map(mapEntity('Medio')),
-    temas: temasRes.map(mapEntity('Tema')),
+    actores: top25('Actor', actoresRes, [SIN_ACTOR]),
+    medios: top25('Medio', mediosRes),
+    temas: top25('Tema', temasRes),
   };
 
   if (!hasExtraFilters) {

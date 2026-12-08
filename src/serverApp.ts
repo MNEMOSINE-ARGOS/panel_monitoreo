@@ -1,3 +1,4 @@
+import compression from 'compression';
 import 'dotenv/config';
 import express from 'express';
 import {
@@ -47,6 +48,9 @@ import {
 
 const app = express();
 
+// gzip for API responses: a page of 3,000 notes is ~4 MB of JSON and ~1 MB compressed. It also keeps
+// the body under Vercel's 4.5 MB function response limit.
+app.use(compression({ threshold: 1024 }));
 app.use(express.json());
 
 // Data source per request: ?incluirFacebook=1 reads 'monitoreo_total', otherwise 'monitoreo'

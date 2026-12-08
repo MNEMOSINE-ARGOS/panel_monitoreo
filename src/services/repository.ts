@@ -34,6 +34,47 @@ function apiFetch(url: string, init?: RequestInit): Promise<Response> {
   return fetchConSesion(url, init);
 }
 
+/**
+ * Short-lived cache of GET answers (60 s, last 40 URLs): going 30 d → 90 d → 30 d, or reopening a
+ * perspective, reuses what was already downloaded instead of asking the server again. Identical
+ * requests in flight share one fetch. `force` (the "Actualizar datos" button) skips it.
+ */
+const CACHE_TTL_MS = 60_000;
+const CACHE_MAX = 40;
+const respuestas = new Map<string, { t: number; datos: unknown }>();
+const enVuelo = new Map<string, Promise<unknown>>();
+
+function limpiarCacheRespuestas(): void {
+  respuestas.clear();
+  enVuelo.clear();
+}
+
+/** GET JSON through the cache. Throws on network/HTTP error (errors are never cached). */
+async function getJson<T = any>(url: string, force = false): Promise<T> {
+  const clave = (incluirFacebook ? 'fb|' : '') + url.replace(/([?&])refresh=(true|false)(&|$)/, '$1').replace(/[?&]$/, '');
+  if (!force) {
+    const guardada = respuestas.get(clave);
+    if (guardada && Date.now() - guardada.t < CACHE_TTL_MS) return guardada.datos as T;
+    const pendiente = enVuelo.get(clave);
+    if (pendiente) return pendiente as Promise<T>;
+  }
+  const peticion = (async () => {
+    const resp = await apiFetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const datos = await resp.json();
+    respuestas.delete(clave);
+    respuestas.set(clave, { t: Date.now(), datos });
+    while (respuestas.size > CACHE_MAX) respuestas.delete(respuestas.keys().next().value as string);
+    return datos;
+  })();
+  enVuelo.set(clave, peticion);
+  try {
+    return (await peticion) as T;
+  } finally {
+    if (enVuelo.get(clave) === peticion) enVuelo.delete(clave);
+  }
+}
+
 const STORAGE_KEY_CONFIG = 'mm_datasource_config';
 const STORAGE_KEY_CUSTOM_RECORDS = 'mm_custom_records';
 // Usuarios guardados en el navegador por versiones antiguas: solo se borran.
@@ -43,6 +84,7 @@ class AppDataRepository implements IMediaRepository {
   private config: DataSourceConfig;
   private memoryRecords: MediaRecord[] = [];
   private cacheTimestamp: number = 0;
+  private totalEnBase: number = 0;
   private isSyncing: boolean = false;
 
   constructor() {
@@ -124,6 +166,12 @@ class AppDataRepository implements IMediaRepository {
     this.memoryRecords = [];
     this.cacheTimestamp = 0;
     this.detailCache.clear();
+    limpiarCacheRespuestas();
+  }
+
+  /** Drops every cached answer so the next reads go to the server ("Actualizar datos"). */
+  public limpiarCache(): void {
+    limpiarCacheRespuestas();
   }
 
   public async updateConfig(newConfig: Partial<DataSourceConfig>): Promise<DataSourceConfig> {
@@ -143,7 +191,7 @@ class AppDataRepository implements IMediaRepository {
     // Check in-memory cache to respect quota limits
     if (!force && now - this.cacheTimestamp < ttlMs && this.memoryRecords.length > 0) {
       return {
-        count: this.memoryRecords.length,
+        count: this.totalEnBase || this.memoryRecords.length,
         source: `Cache (${this.config.sourceType})`,
         timestamp: this.config.lastSyncTime || new Date().toISOString()
       };
@@ -163,13 +211,14 @@ class AppDataRepository implements IMediaRepository {
     try {
       // 1. Prioritize PostgreSQL 16+ records from /api/records?source=postgres
       try {
-        const apiResp = await apiFetch(`/api/records?source=postgres&limit=3000&refresh=${force}`);
+        const apiResp = await apiFetch(`/api/records?source=postgres&limit=1&refresh=${force}`);
         if (apiResp.ok) {
           const apiJson = await apiResp.json();
           const isRealPostgres = apiJson.source && !apiJson.source.toLowerCase().includes('fallback') && !apiJson.source.toLowerCase().includes('sheets');
 
           if (isRealPostgres && Array.isArray(apiJson.records)) {
             this.memoryRecords = apiJson.records;
+            this.totalEnBase = apiJson.totalInDatabase || 0;
             this.config.sourceType = 'postgres';
             this.config.postgresConfigured = true;
             this.config.status = 'connected';
@@ -243,19 +292,16 @@ class AppDataRepository implements IMediaRepository {
       if (filters?.sortField) params.set('sortField', String(filters.sortField));
       if (filters?.sortDirection) params.set('sortDirection', filters.sortDirection);
 
-      const resp = await apiFetch(`/api/postgres/records?${params.toString()}`);
-      if (resp.ok) {
-        const json = await resp.json();
-        if (json.records && Array.isArray(json.records)) {
-          return { records: json.records, total: json.total ?? json.records.length };
-        }
+      const json = await getJson(`/api/postgres/records?${params.toString()}`);
+      if (json.records && Array.isArray(json.records)) {
+        return { records: json.records, total: json.total ?? json.records.length };
       }
+      return { records: [], total: 0 };
     } catch (e) {
-      console.warn('Postgres queryRecords failed, falling back to local memory records:', e);
+      // No local fallback: the browser keeps no copy of the data. Callers keep what is on screen.
+      console.warn('Postgres queryRecords failed:', e);
+      throw e;
     }
-
-    const localList = await this.getRecords(filters);
-    return { records: localList.slice(offset, offset + limit), total: localList.length };
   }
 
   private detailCache = new Map<string, { contexto?: string; fragmento?: string }>();
@@ -307,11 +353,8 @@ class AppDataRepository implements IMediaRepository {
       if (filters?.dateRange?.start) params.set('startDate', filters.dateRange.start);
       if (filters?.dateRange?.end) params.set('endDate', filters.dateRange.end);
 
-      const resp = await apiFetch(`/api/postgres/stats?${params.toString()}`);
-      if (resp.ok) {
-        const json = await resp.json();
-        return json.stats;
-      }
+      const json = await getJson(`/api/postgres/stats?${params.toString()}`);
+      return json.stats;
     } catch (e) {
       console.warn('Postgres getKPIStats failed:', e);
     }
@@ -446,10 +489,7 @@ class AppDataRepository implements IMediaRepository {
       if (filterContext?.reporteros && filterContext.reporteros.length > 0) {
         params.set('reporteros', listaParam(filterContext.reporteros));
       }
-      const resp = await apiFetch(`/api/postgres/filters?${params.toString()}`);
-      if (resp.ok) {
-        return await resp.json();
-      }
+      return await getJson(`/api/postgres/filters?${params.toString()}`, force);
     } catch (e) {
       console.warn('Error fetching postgres filters:', e);
     }
@@ -509,10 +549,7 @@ class AppDataRepository implements IMediaRepository {
       if (municipios && municipios.length > 0) params.append('municipios', municipios.join(','));
       if (categorias && categorias.length > 0) params.append('categorias', categorias.join(','));
       if (calificaciones && calificaciones.length > 0) params.append('calificaciones', calificaciones.join(','));
-      const resp = await apiFetch(`/api/postgres/perspectives?${params.toString()}`);
-      if (resp.ok) {
-        return await resp.json();
-      }
+      return await getJson(`/api/postgres/perspectives?${params.toString()}`, force);
     } catch (e) {
       console.warn('Error fetching perspectives:', e);
     }
@@ -537,11 +574,8 @@ class AppDataRepository implements IMediaRepository {
       if (municipios && municipios.length > 0) params.append('municipios', municipios.join(','));
       if (categorias && categorias.length > 0) params.append('categorias', categorias.join(','));
       if (calificaciones && calificaciones.length > 0) params.append('calificaciones', calificaciones.join(','));
-      const resp = await apiFetch(`/api/postgres/perspectives/deepdive?${params.toString()}`);
-      if (resp.ok) {
-        const json = await resp.json();
-        return json.data;
-      }
+      const json = await getJson(`/api/postgres/perspectives/deepdive?${params.toString()}`);
+      return json.data;
     } catch (e) {
       console.warn('Error fetching deepdive:', e);
     }
@@ -567,11 +601,8 @@ class AppDataRepository implements IMediaRepository {
       if (filters?.dateRange?.start) params.set('startDate', filters.dateRange.start);
       if (filters?.dateRange?.end) params.set('endDate', filters.dateRange.end);
 
-      const resp = await apiFetch(`/api/postgres/trends/cumulative?${params.toString()}`);
-      if (resp.ok) {
-        const json = await resp.json();
-        return json.data || [];
-      }
+      const json = await getJson(`/api/postgres/trends/cumulative?${params.toString()}`);
+      return json.data || [];
     } catch (e) {
       console.warn('Error fetching cumulative trends from postgres:', e);
     }
