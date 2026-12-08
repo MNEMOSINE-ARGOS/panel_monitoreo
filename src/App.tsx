@@ -298,6 +298,17 @@ const DashboardContent: React.FC = () => {
     };
   }, [filters, isAuthenticated, incluirFacebook, refreshKey]);
 
+  // "Buscando…" notice: only after 250 ms, so quick queries don't flash it.
+  const [mostrarBuscando, setMostrarBuscando] = useState(false);
+  useEffect(() => {
+    if (!isQuerying) {
+      setMostrarBuscando(false);
+      return;
+    }
+    const t = setTimeout(() => setMostrarBuscando(true), 250);
+    return () => clearTimeout(t);
+  }, [isQuerying]);
+
   // Total of notes in the database (also refreshed when the Facebook source is switched). The records,
   // KPIs and filter options come from the effects above, so nothing else is downloaded here.
   const primeraCarga = useRef(true);
@@ -785,6 +796,8 @@ const DashboardContent: React.FC = () => {
             detail={syncNotice.type === 'success' ? syncNotice.message : undefined}
             onClose={() => setSyncNotice(null)}
           />
+        ) : mostrarBuscando && activeView === 'monitor' ? (
+          <StatusToast kind="loading" title="Buscando notas…" detail="Actualizando datos con los filtros elegidos" />
         ) : null}
 
         {/* View Router */}
@@ -863,6 +876,7 @@ const DashboardContent: React.FC = () => {
               sortDirection={filters.sortDirection}
               onSort={handleSort}
               onOpenReportModal={filters.actores.length > 0 ? () => setIsGlobalReportOpen(true) : undefined}
+              isLoading={mostrarBuscando}
             />
           </>
         ) : activeView === 'enlace' ? (

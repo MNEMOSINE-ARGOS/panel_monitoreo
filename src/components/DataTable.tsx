@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Calificacion, MediaRecord } from '../types';
+import { normalizarNombre } from '../utils/normalizarNombre';
 import {
   ExternalLink,
   ChevronUp,
@@ -28,18 +29,96 @@ interface DataTableProps {
   sortDirection: 'asc' | 'desc';
   onSort: (field: keyof MediaRecord) => void;
   onOpenReportModal?: () => void;
+  /** Hay una consulta en curso (cambio de filtros, actor o periodo). */
+  isLoading?: boolean;
+}
+
+const SIN_ACTOR = normalizarNombre('Sin actor');
+const esSinActor = (r: MediaRecord) => {
+  const a = normalizarNombre(r.actor);
+  return !a || a === SIN_ACTOR;
+};
+
+// Hash estable (FNV-1a): da un orden "revuelto" pero igual en cada render y recarga.
+const hash = (s: string) => {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+};
+
+// Reparte en turnos: uno de cada grupo por vuelta, con los grupos en orden revuelto (semilla = clave).
+function intercalar<T>(items: T[], clave: (x: T) => string, semilla: string): T[] {
+  const grupos = new Map<string, T[]>();
+  for (const it of items) {
+    const k = clave(it);
+    const g = grupos.get(k);
+    if (g) g.push(it);
+    else grupos.set(k, [it]);
+  }
+  const orden = Array.from(grupos.entries()).sort((a, b) => hash(semilla + a[0]) - hash(semilla + b[0]));
+  const out: T[] = [];
+  for (let i = 0; out.length < items.length; i++) {
+    for (const [, g] of orden) if (i < g.length) out.push(g[i]);
+  }
+  return out;
+}
+
+// Dentro de cada día: notas con actor primero, alternando medios y, dentro de cada medio, actores.
+// Así un medio que cargó muchas notas a la vez no llena la primera página.
+function mezclarPorDia(records: MediaRecord[]): MediaRecord[] {
+  const out: MediaRecord[] = [];
+  let i = 0;
+  while (i < records.length) {
+    const fecha = records[i].fecha;
+    let j = i;
+    while (j < records.length && records[j].fecha === fecha) j++;
+    const dia = records.slice(i, j);
+    const conActor = dia.filter((r) => !esSinActor(r));
+    const sinActor = dia.filter(esSinActor);
+    const mezclar = (lista: MediaRecord[]) => {
+      // Primero alterna actores dentro de cada medio; luego reparte por medio (el orden interno se conserva).
+      const porMedio = new Map<string, MediaRecord[]>();
+      for (const r of lista) {
+        const k = normalizarNombre(r.medio);
+        const g = porMedio.get(k);
+        if (g) g.push(r);
+        else porMedio.set(k, [r]);
+      }
+      const actoresAlternados = Array.from(porMedio.values()).flatMap((g) =>
+        intercalar(g, (r) => normalizarNombre(r.actor), fecha)
+      );
+      return intercalar(actoresAlternados, (r) => normalizarNombre(r.medio), fecha);
+    };
+    out.push(...mezclar(conActor), ...mezclar(sinActor));
+    i = j;
+  }
+  return out;
 }
 
 export const DataTable: React.FC<DataTableProps> = ({
-  records,
+  records: recordsEntrada,
   totalMatchedCount,
   onSelectRecord,
   sortField,
   sortDirection,
   onSort,
-  onOpenReportModal
+  onOpenReportModal,
+  isLoading = false
 }) => {
   const [currentPage, setCurrentPage] = useState<number>(1);
+  const [mostrarSinActor, setMostrarSinActor] = useState<boolean>(false);
+
+  const totalSinActor = useMemo(() => recordsEntrada.filter(esSinActor).length, [recordsEntrada]);
+
+  // Lo que se ve (y se exporta): sin "Sin actor" salvo que se pidan, y mezclado por medio/actor
+  // cuando el orden es por fecha (si el usuario ordena por otra columna, se respeta tal cual).
+  const records = useMemo(() => {
+    const base = mostrarSinActor ? recordsEntrada : recordsEntrada.filter((r) => !esSinActor(r));
+    return sortField === 'fecha' ? mezclarPorDia(base) : base;
+  }, [recordsEntrada, mostrarSinActor, sortField]);
   const [rowsPerPage, setRowsPerPage] = useState<number>(10);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
@@ -139,13 +218,38 @@ export const DataTable: React.FC<DataTableProps> = ({
           <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
             <FileSpreadsheet className="w-4 h-4 text-cyan-500" />
             Registro Detallado de Medios
+            {isLoading && (
+              <span
+                role="status"
+                aria-live="polite"
+                className="ml-1 inline-flex items-center gap-1.5 rounded-full bg-cyan-500/10 border border-cyan-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-cyan-700 dark:text-cyan-300"
+              >
+                <Loader2 className="w-3 h-3 animate-spin" />
+                Actualizando datos…
+              </span>
+            )}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             Tabla dinámica con ordenamiento multi-columna y acceso directo al reporte
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {totalSinActor > 0 && (
+            <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={mostrarSinActor}
+                onChange={(e) => {
+                  setMostrarSinActor(e.target.checked);
+                  setCurrentPage(1);
+                }}
+                className="accent-cyan-600 cursor-pointer"
+              />
+              Mostrar notas sin actor ({totalSinActor.toLocaleString('es-MX')})
+            </label>
+          )}
+
           {onOpenReportModal && (
             <button
               type="button"
@@ -190,7 +294,15 @@ export const DataTable: React.FC<DataTableProps> = ({
       </div>
 
       {/* Table Content */}
-      <div className="overflow-x-auto">
+      <div className="relative overflow-x-auto" aria-busy={isLoading}>
+        {isLoading && (
+          <div className="absolute inset-0 z-10 flex items-start justify-center bg-white/60 dark:bg-slate-900/60 backdrop-blur-[1px] pt-16">
+            <div className="flex items-center gap-2 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 shadow-md">
+              <Loader2 className="w-4 h-4 animate-spin text-cyan-600" />
+              Buscando notas…
+            </div>
+          </div>
+        )}
         <table className="w-full text-left text-sm border-collapse">
           <thead>
             <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider select-none">
