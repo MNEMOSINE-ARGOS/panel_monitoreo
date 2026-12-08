@@ -9,7 +9,6 @@ import {
   Newspaper,
   Tag,
   Search,
-  ArrowRight,
   Smile,
   Meh,
   Frown,
@@ -28,10 +27,13 @@ import {
   FileText,
   Activity,
   Download,
-  CheckCircle2
+  CheckCircle2,
+  CalendarDays,
+  MapIcon,
+  Gauge
 } from 'lucide-react';
 import { GeoCategoryFilterButtons } from './GeoCategoryFilterButtons';
-import { BTN_PRIMARIO, BTN_TINTADO, BTN_EXITO, SEG_CONTENEDOR, segItem, chipItem } from './ui/botones';
+import { BTN_PRIMARIO, BTN_EXITO, SEG_CONTENEDOR, segItem, chipItem } from './ui/botones';
 import { FacebookToggle } from './FacebookToggle';
 
 export type PerspectiveMode = 'actores' | 'medios' | 'temas';
@@ -65,15 +67,29 @@ interface PerspectiveViewsProps {
   onToggleFacebook?: () => void;
 }
 
-/** Iniciales para el avatar: "Claudia Sheinbaum Pardo" → "CS", "VANGUARDIA" → "VA". */
-function iniciales(nombre: string): string {
-  const palabras = nombre.trim().split(/\s+/).filter((w) => /[\p{L}\d]/u.test(w[0] || ''));
-  if (palabras.length >= 2) return (palabras[0][0] + palabras[1][0]).toUpperCase();
-  return (palabras[0] || nombre).slice(0, 2).toUpperCase();
-}
-
 /** Textos de cada proceso de lectura. */
 // `tinta` es el mismo color de ícono que usa cada vista en el menú lateral (Sidebar.tsx)
+// Etiqueta de cada fila de filtros: ícono sin fondo + título. El ícono se tiñe cuando la fila tiene
+// un filtro aplicado y hace un pequeño asentamiento cuando ese valor cambia.
+const FilaTitulo: React.FC<{
+  icono: React.ElementType;
+  titulo: string;
+  activo?: boolean;
+  animKey?: string;
+}> = ({ icono: Icono, titulo, activo = false, animKey }) => (
+  <div className="min-w-0 flex items-center gap-2.5">
+    <Icono
+      key={animKey}
+      aria-hidden="true"
+      strokeWidth={2}
+      className={`fila-icono h-[18px] w-[18px] shrink-0 transition-colors duration-200 ${
+        activo ? 'text-cyan-600 dark:text-cyan-400' : 'text-slate-400 group-hover/fila:text-slate-600 dark:text-slate-500 dark:group-hover/fila:text-slate-300'
+      }`}
+    />
+    <p className="text-[15px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-white">{titulo}</p>
+  </div>
+);
+
 const MODOS: Record<PerspectiveMode, { titulo: string; corto: string; descripcion: string; acota: string; icono: React.ElementType; tinta: string }> = {
   actores: {
     titulo: 'Actores',
@@ -133,33 +149,6 @@ const TONOS: Array<{ valor: Calificacion; etiqueta: string; Icono: React.Element
     inactivo: 'text-slate-600 dark:text-slate-300 hover:text-argos-pink'
   }
 ];
-
-const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-
-/** "2026-09-08" → "8 sep 2026" (sin pasar por Date, para no mover el día por zona horaria). */
-function fechaCorta(iso?: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || '');
-  if (!m) return iso || '';
-  return `${Number(m[3])} ${MESES[Number(m[2]) - 1]} ${m[1]}`;
-}
-
-function describirPeriodo(r: { preset: string; start: string; end: string }): string {
-  const rango = `${fechaCorta(r.start)} – ${fechaCorta(r.end)}`;
-  switch (r.preset) {
-    case 'all':
-      return 'Todo el histórico de notas';
-    case 'today':
-      return `Hoy, ${fechaCorta(r.end)}`;
-    case '7d':
-    case '30d':
-    case '60d':
-    case '90d':
-      return `Últimos ${r.preset.replace('d', '')} días · ${rango}`;
-    default:
-      if (!r.start && !r.end) return 'Elige las fechas';
-      return `${r.start ? fechaCorta(r.start) : 'Inicio'} – ${r.end ? fechaCorta(r.end) : 'hoy'}`;
-  }
-}
 
 export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
   initialMode = 'actores',
@@ -417,15 +406,25 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
     <div className="space-y-6">
       {/* Encabezado: proceso de lectura activo y selector Actores / Medios / Temas */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 px-6 py-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800/70">
-        <div className="min-w-0">
-          <p className="text-[13px] font-medium text-slate-500 dark:text-slate-400">Lectura especializada</p>
-          <h2 className="mt-0.5 text-[26px] leading-tight font-semibold tracking-[-0.02em] text-slate-900 dark:text-white">
-            {MODOS[activeMode].titulo}
-          </h2>
-          <p className="mt-1 text-[13px] leading-relaxed text-slate-500 dark:text-slate-400 max-w-2xl">
-            {MODOS[activeMode].descripcion}
-          </p>
-        </div>
+        {/* Un solo nodo con key: al cambiar de perspectiva se reemplaza entero y vuelve a animar */}
+        {(() => {
+          const Icono = MODOS[activeMode].icono;
+          return (
+            <div key={activeMode} className="titulo-texto min-w-0">
+              <h2 className="flex items-center gap-3 text-[28px] leading-[1.1] font-bold tracking-[-0.025em] text-slate-950 dark:text-white">
+                <Icono
+                  className={`titulo-icono h-7 w-7 shrink-0 ${MODOS[activeMode].tinta}`}
+                  strokeWidth={2}
+                  aria-hidden="true"
+                />
+                <span>{MODOS[activeMode].titulo}</span>
+              </h2>
+              <p className="mt-1.5 text-[14px] leading-relaxed text-slate-600 dark:text-slate-300 max-w-2xl">
+                {MODOS[activeMode].descripcion}
+              </p>
+            </div>
+          );
+        })()}
 
         <div role="tablist" aria-label="Proceso de lectura" className={`${SEG_CONTENEDOR} shrink-0 self-start md:self-auto`}>
           {(Object.keys(MODOS) as PerspectiveMode[]).map((m) => {
@@ -453,11 +452,13 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
       {/* Filtros: Periodo, Cobertura y Tono, una fila por nivel */}
       <div className="relative z-30 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800/70 divide-y divide-slate-100 dark:divide-slate-800">
         {/* Periodo */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-6 py-4">
-          <div className="min-w-0">
-            <p className="text-[13px] font-semibold text-slate-900 dark:text-white">Periodo</p>
-            <p className="text-[12px] text-slate-500 dark:text-slate-400">{describirPeriodo(dateRange)}</p>
-          </div>
+        <div className="group/fila flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-6 py-4">
+          <FilaTitulo
+            icono={CalendarDays}
+            titulo="Periodo"
+            activo={dateRange.preset !== 'all'}
+            animKey={`${dateRange.preset}|${dateRange.start}|${dateRange.end}`}
+          />
 
           <div className="flex flex-wrap items-center gap-1.5">
             {(['all', 'today', '7d', '30d', '60d', '90d'] as const).map((p) => {
@@ -509,13 +510,13 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
 
         {/* Cobertura: Estados, Municipios, Categorías */}
         {filters && onFilterChange && (
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-6 py-4">
-            <div className="min-w-0">
-              <p className="text-[13px] font-semibold text-slate-900 dark:text-white">Cobertura</p>
-              <p className="text-[12px] text-slate-500 dark:text-slate-400">
-                Acota {MODOS[activeMode].acota} por territorio y categoría
-              </p>
-            </div>
+          <div className="group/fila flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-6 py-4">
+            <FilaTitulo
+              icono={MapIcon}
+              titulo="Cobertura"
+              activo={(filters.estados?.length || 0) + (filters.municipios?.length || 0) + (filters.categorias?.length || 0) > 0}
+              animKey={[...(filters.estados || []), '|', ...(filters.municipios || []), '|', ...(filters.categorias || [])].join(',')}
+            />
 
             <GeoCategoryFilterButtons
               filters={filters}
@@ -530,11 +531,13 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
 
         {/* Tono */}
         {filters && onFilterChange && (
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-6 py-4">
-            <div className="min-w-0">
-              <p className="text-[13px] font-semibold text-slate-900 dark:text-white">Tono</p>
-              <p className="text-[12px] text-slate-500 dark:text-slate-400">Solo notas con el tono elegido</p>
-            </div>
+          <div className="group/fila flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-6 py-4">
+            <FilaTitulo
+              icono={Gauge}
+              titulo="Tono"
+              activo={filters.calificaciones.length > 0}
+              animKey={filters.calificaciones.join(',')}
+            />
 
             <div className={`${SEG_CONTENEDOR} self-start lg:self-auto`}>
               {TONOS.map(({ valor, etiqueta, Icono, activo, inactivo }) => {
@@ -653,79 +656,60 @@ export const PerspectiveViews: React.FC<PerspectiveViewsProps> = ({
             <>
               {/* Profile Card Header */}
               <div className="p-6 rounded-2xl bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800/80 backdrop-blur-xl shadow-xs space-y-5">
-                <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center gap-4 min-w-0">
-                    <div
-                      aria-hidden="true"
-                      className="w-12 h-12 shrink-0 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 grid place-items-center text-[15px] font-semibold tracking-[-0.01em]"
-                    >
-                      {iniciales(deepDive.name)}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-[13px] font-medium text-slate-500 dark:text-slate-400">
-                        {activeMode === 'actores' && 'Actor monitoreado'}
-                        {activeMode === 'medios' && 'Medio de comunicación'}
-                        {activeMode === 'temas' && 'Tema de agenda pública'}
-                      </p>
-                      <h3
-                        className="text-[22px] leading-tight font-semibold tracking-[-0.02em] text-slate-900 dark:text-white truncate"
-                        title={deepDive.name}
-                      >
-                        {deepDive.name}
-                      </h3>
-                    </div>
+                {/* Fila 1: ícono de la perspectiva + nombre completo (sin recortar) */}
+                <div className="flex items-start gap-3.5 min-w-0">
+                  {(() => {
+                    const Icono = MODOS[activeMode].icono;
+                    return (
+                      <Icono
+                        key={`${activeMode}-${deepDive.name}`}
+                        aria-hidden="true"
+                        strokeWidth={2}
+                        className={`titulo-icono mt-1 h-7 w-7 shrink-0 ${MODOS[activeMode].tinta}`}
+                      />
+                    );
+                  })()}
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium text-slate-500 dark:text-slate-400">
+                      {activeMode === 'actores' && 'Actor monitoreado'}
+                      {activeMode === 'medios' && 'Medio de comunicación'}
+                      {activeMode === 'temas' && 'Tema de agenda pública'}
+                    </p>
+                    <h3 className="text-[22px] leading-tight font-semibold tracking-[-0.02em] text-slate-900 dark:text-white break-words">
+                      {deepDive.name}
+                    </h3>
                   </div>
+                </div>
 
-                  {/* Actions: Generar PDF y Ver en Monitor Global */}
-                  <div className="flex flex-wrap items-center gap-2 shrink-0 no-print-pdf">
-                    {onToggleFacebook && (
-                      <FacebookToggle active={Boolean(incluirFacebook)} onToggle={onToggleFacebook} />
+                {/* Fila 2: acciones, separadas del título como en la barra del monitor global */}
+                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 dark:border-slate-800 pt-4 no-print-pdf">
+                  {onToggleFacebook && (
+                    <FacebookToggle active={Boolean(incluirFacebook)} onToggle={onToggleFacebook} />
+                  )}
+                  <button
+                    type="button"
+                    disabled={generatingPdf}
+                    onClick={handleExportPoliticalPdf}
+                    className={pdfSuccess ? BTN_EXITO : BTN_PRIMARIO}
+                    title="Descargar reporte en PDF exactamente como se visualiza este módulo"
+                  >
+                    {generatingPdf ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin motion-reduce:animate-none" />
+                        <span>Generando PDF...</span>
+                      </>
+                    ) : pdfSuccess ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-200" />
+                        <span>¡Reporte Descargado!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Download className="w-4 h-4" />
+                        <span>Generar Reporte PDF</span>
+                      </>
                     )}
-                    <button
-                      type="button"
-                      disabled={generatingPdf}
-                      onClick={handleExportPoliticalPdf}
-                      className={pdfSuccess ? BTN_EXITO : BTN_PRIMARIO}
-                      title="Descargar reporte en PDF exactamente como se visualiza este módulo"
-                    >
-                      {generatingPdf ? (
-                        <>
-                          <RefreshCw className="w-4 h-4 animate-spin motion-reduce:animate-none" />
-                          <span>Generando PDF...</span>
-                        </>
-                      ) : pdfSuccess ? (
-                        <>
-                          <CheckCircle2 className="w-4 h-4 text-emerald-200" />
-                          <span>¡Reporte Descargado!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Download className="w-4 h-4" />
-                          <span>Generar Reporte PDF</span>
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const typeMap: Record<PerspectiveMode, 'actor' | 'medio' | 'tema'> = {
-                          actores: 'actor',
-                          medios: 'medio',
-                          temas: 'tema'
-                        };
-                        onSelectEntityFilter(
-                          typeMap[activeMode],
-                          deepDive.name,
-                          dateRange.preset !== 'all' ? dateRange : undefined
-                        );
-                      }}
-                      className={BTN_TINTADO}
-                    >
-                      <span>Ver en Monitor Global</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </div>
+                  </button>
                 </div>
 
                 {/* Sub-Navigation Tabs: Gráficos de Análisis Político vs Expediente de Notas */}

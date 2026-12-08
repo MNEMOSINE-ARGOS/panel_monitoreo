@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, ExternalLink, Link2, Loader2, Search, X } from 'lucide-react';
+import { ArrowLeftRight, CalendarDays, Check, Copy, ExternalLink, Link2, Loader2, Search, Timer, UserRound, Users, X } from 'lucide-react';
+import { BTN_PRIMARIO, BTN_SECUNDARIO } from './ui/botones';
 import { useAuth } from '../context/AuthContext';
 import { pedirJson } from '../services/sesionHttp';
 
@@ -21,6 +22,51 @@ const fmtVence = (iso: string) =>
   new Date(iso).toLocaleString('es-MX', {
     timeZone: 'America/Mexico_City', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
   });
+
+/** Título de cada paso: ícono sin fondo + texto. */
+const Paso: React.FC<{ icono: React.ElementType; children: React.ReactNode }> = ({ icono: Icono, children }) => (
+  <h2 className="flex items-center gap-2.5 text-[15px] font-semibold tracking-[-0.01em] text-slate-900 dark:text-white">
+    <Icono className="h-[18px] w-[18px] shrink-0 text-teal-ink dark:text-teal-glow" strokeWidth={2} aria-hidden="true" />
+    {children}
+  </h2>
+);
+
+/**
+ * Ilustración de comparación: dos actores unidos por una línea. Mientras faltan actores la línea es
+ * punteada y fluye despacio; con 2 o más elegidos queda sólida (listos para comparar).
+ * `mini`: versión pequeña para botones; ahí la línea se une al pasar el cursor por el botón (`group`).
+ */
+export const Comparacion: React.FC<{ listo?: boolean; mini?: boolean }> = ({ listo = false, mini = false }) => {
+  const largo = mini ? 10 : 44;
+  const punteada = mini
+    ? 'cmp-flujo stroke-slate-300 dark:stroke-slate-600 [stroke-dasharray:2_2] group-hover:stroke-argos-teal group-hover:[stroke-dasharray:none]'
+    : listo
+      ? 'stroke-argos-teal'
+      : 'cmp-flujo stroke-slate-300 dark:stroke-slate-600 [stroke-dasharray:4_4]';
+  const linea = (lado: 'izq' | 'der') => (
+    <svg width={largo} height="2" viewBox={`0 0 ${largo} 2`} className="overflow-visible" aria-hidden="true">
+      <line
+        x1="0" y1="1" x2={largo} y2="1"
+        strokeWidth={mini ? 1.5 : 2} strokeLinecap="round"
+        className={`transition-[stroke] duration-300 ${punteada}`}
+        style={lado === 'der' ? { animationDirection: 'reverse' } : undefined}
+      />
+    </svg>
+  );
+  const persona = mini ? 'h-4 w-4' : 'h-9 w-9';
+  const flecha = mini
+    ? 'h-3 w-3 text-slate-400 dark:text-slate-500 group-hover:text-argos-teal'
+    : `h-5 w-5 ${listo ? 'text-argos-teal' : 'text-slate-400 dark:text-slate-500'}`;
+  return (
+    <span className={`${mini ? 'inline-flex gap-0.5' : 'hidden sm:flex gap-2'} items-center shrink-0`} aria-hidden="true">
+      <UserRound className={`cmp-izq ${persona} text-teal-ink dark:text-teal-glow`} strokeWidth={mini ? 2.2 : 1.8} />
+      {linea('izq')}
+      <ArrowLeftRight className={`${flecha} transition-colors duration-300`} strokeWidth={2} />
+      {linea('der')}
+      <UserRound className={`cmp-der ${persona} text-blue-ink dark:text-blue-glow`} strokeWidth={mini ? 2.2 : 1.8} />
+    </span>
+  );
+};
 
 interface Props {
   availableActores: Array<string | { name: string; count?: number }>;
@@ -102,16 +148,23 @@ export const ComparativoLinkBuilder: React.FC<Props> = ({ availableActores }) =>
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl sm:text-2xl font-bold tracking-tight">Enlace Comparativo</h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-          Elige de {MIN_ACTORES} a {MAX_ACTORES} actores, el periodo y la vigencia. El enlace lleva un token cifrado:
-          quien lo abra solo verá esos actores (podrá cambiar entre 7, 30 y 90 días), y dejará de funcionar al vencer.
-        </p>
-      </div>
+      <header className={`${card} flex items-center justify-between gap-6`}>
+        <div className="min-w-0">
+          <h1 className="flex items-center gap-3 text-[26px] leading-[1.1] font-bold tracking-[-0.025em] text-slate-950 dark:text-white">
+            <Link2 className="titulo-icono h-7 w-7 shrink-0 text-teal-ink dark:text-teal-glow" strokeWidth={2} aria-hidden="true" />
+            Enlace comparativo
+          </h1>
+          <p className="mt-2 text-[14px] leading-relaxed text-slate-600 dark:text-slate-300 max-w-2xl">
+            Compara de {MIN_ACTORES} a {MAX_ACTORES} actores lado a lado y comparte el resultado con un enlace seguro.
+            Quien lo abra solo verá esos actores, podrá cambiar entre 7, 30 y 90 días, y el enlace dejará de
+            funcionar al vencer.
+          </p>
+        </div>
+        <Comparacion listo={valid} />
+      </header>
 
       <section className={`${card} space-y-4`}>
-        <h2 className="text-base font-bold">1. Actores ({selected.length}/{MAX_ACTORES})</h2>
+        <Paso icono={Users}>1. Actores ({selected.length}/{MAX_ACTORES})</Paso>
 
         {selected.length > 0 && (
           <div className="flex flex-wrap gap-2">
@@ -152,7 +205,7 @@ export const ComparativoLinkBuilder: React.FC<Props> = ({ availableActores }) =>
       </section>
 
       <section className={`${card} space-y-3`}>
-        <h2 className="text-base font-bold">2. Periodo inicial</h2>
+        <Paso icono={CalendarDays}>2. Periodo inicial</Paso>
         <div className="flex gap-2" role="radiogroup" aria-label="Periodo">
           {PERIODOS.map(p => (
             <button key={p.dias} type="button" role="radio" aria-checked={periodo === p.dias}
@@ -169,7 +222,7 @@ export const ComparativoLinkBuilder: React.FC<Props> = ({ availableActores }) =>
       </section>
 
       <section className={`${card} space-y-3`}>
-        <h2 className="text-base font-bold">3. Vigencia del enlace</h2>
+        <Paso icono={Timer}>3. Vigencia del enlace</Paso>
         <select
           value={vigencia}
           onChange={e => { setVigencia(Number(e.target.value)); reset(); }}
@@ -187,37 +240,42 @@ export const ComparativoLinkBuilder: React.FC<Props> = ({ availableActores }) =>
         </p>
       </section>
 
-      <section className={`${card} space-y-3`}>
-        <h2 className="text-base font-bold">4. Enlace</h2>
-        <button type="button" onClick={generar} disabled={!valid || generando}
-          className="inline-flex items-center gap-2 rounded-full bg-argos-teal text-white px-4 py-2 text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
-          {generando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
-          Generar enlace
-        </button>
+      <section className={`${card} space-y-4`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Paso icono={Link2}>4. Enlace</Paso>
+          <button type="button" onClick={generar} disabled={!valid || generando} className={BTN_PRIMARIO}>
+            {generando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
+            {generando ? 'Generando…' : generado ? 'Generar de nuevo' : 'Generar enlace'}
+          </button>
+        </div>
+
         {errorGen && <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{errorGen}</p>}
+
         <textarea
           readOnly
           rows={3}
           value={url}
           placeholder={valid ? 'Pulsa «Generar enlace».' : `Selecciona al menos ${MIN_ACTORES} actores para generar el enlace.`}
           onFocus={e => e.currentTarget.select()}
-          className="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 p-3 text-xs font-mono break-all"
+          className="w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-3.5 text-xs font-mono break-all resize-none"
         />
-        {generado && (
-          <p className="text-sm font-semibold">
-            {generado.vence ? `Válido hasta el ${fmtVence(generado.vence)} (hora de CDMX).` : 'Sin vencimiento.'}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800 pt-4">
+          <p className={`text-[13px] ${generado ? 'font-semibold text-slate-800 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'}`}>
+            {generado
+              ? generado.vence ? `Válido hasta el ${fmtVence(generado.vence)} (hora de CDMX).` : 'Sin vencimiento.'
+              : 'El enlace aparecerá aquí al generarlo.'}
           </p>
-        )}
-        <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={copy} disabled={!url}
-            className="inline-flex items-center gap-2 rounded-full bg-slate-900 text-white dark:bg-white dark:text-slate-900 px-4 py-2 text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
-            {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-            {copied ? 'Copiado' : 'Copiar enlace'}
-          </button>
-          <a href={url || undefined} target="_blank" rel="noreferrer" aria-disabled={!url}
-            className={`inline-flex items-center gap-2 rounded-full border border-slate-300 dark:border-slate-600 px-4 py-2 text-sm font-semibold ${url ? '' : 'opacity-50 pointer-events-none'}`}>
-            <ExternalLink className="h-4 w-4" />Abrir
-          </a>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={copy} disabled={!url} className={BTN_SECUNDARIO}>
+              {copied ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
+              {copied ? 'Copiado' : 'Copiar enlace'}
+            </button>
+            <a href={url || undefined} target="_blank" rel="noreferrer" aria-disabled={!url}
+              className={`${BTN_SECUNDARIO} ${url ? '' : 'opacity-50 pointer-events-none'}`}>
+              <ExternalLink className="h-4 w-4" />Abrir
+            </a>
+          </div>
         </div>
       </section>
     </div>

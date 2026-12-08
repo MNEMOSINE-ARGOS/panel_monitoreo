@@ -9,7 +9,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LoginPage } from './components/LoginPage';
 import { Navbar, MainNavView } from './components/Navbar';
-import { ComparativoLinkBuilder } from './components/ComparativoLinkBuilder';
+import { ComparativoLinkBuilder, Comparacion } from './components/ComparativoLinkBuilder';
 import { UsuariosAdmin } from './components/UsuariosAdmin';
 import { Sidebar } from './components/Sidebar';
 import { FilterBar } from './components/FilterBar';
@@ -851,6 +851,20 @@ const DashboardContent: React.FC = () => {
                   </span>
                 )}
               </span>
+              {/* Atajo a la vista "Enlace comparativo" (la misma del menú lateral) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveView('enlace');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                id="btn-ir-enlace-comparativo"
+                title="Crear un enlace para comparar actores lado a lado"
+                className="group flex items-center gap-2 rounded-full border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-[background-color,transform] duration-100 hover:bg-slate-50 dark:hover:bg-slate-700 active:scale-[0.97] cursor-pointer motion-reduce:active:scale-100"
+              >
+                <Comparacion mini />
+                <span>Comparar actores</span>
+              </button>
             </div>
             </section>
 

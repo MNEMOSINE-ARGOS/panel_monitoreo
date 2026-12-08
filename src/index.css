@@ -69,6 +69,40 @@ body {
 }
 .status-pill { animation: status-pill-in 420ms cubic-bezier(0.2, 0.9, 0.3, 1.1) both; }
 .status-check { animation: status-check-pop 360ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
+/* Encabezado de perspectivas: el mosaico del modo se asienta y el texto sube suave al cambiar de modo.
+   Curvas sin rebote (equivalente a resorte críticamente amortiguado): el cambio no viene de un gesto. */
+@keyframes titulo-icono-in {
+  0% { opacity: 0; transform: scale(0.82) rotate(-8deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0); }
+}
+@keyframes titulo-texto-in {
+  0% { opacity: 0; transform: translateY(6px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+/* Mosaico de cada fila de filtros: pequeño asentamiento cuando cambia su valor */
+@keyframes fila-icono-pop {
+  0% { transform: scale(0.86); }
+  100% { transform: scale(1); }
+}
+.titulo-icono { animation: titulo-icono-in 520ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.titulo-texto { animation: titulo-texto-in 380ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.fila-icono { animation: fila-icono-pop 320ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+/* Enlace comparativo: los dos actores llegan desde los lados y la línea punteada fluye despacio
+   mientras faltan actores por elegir. */
+@keyframes cmp-flujo { to { stroke-dashoffset: -16; } }
+@keyframes cmp-entra-izq { from { opacity: 0; transform: translateX(-12px); } to { opacity: 1; transform: none; } }
+@keyframes cmp-entra-der { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
+.cmp-flujo { animation: cmp-flujo 1.6s linear infinite; }
+.cmp-izq { animation: cmp-entra-izq 560ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.cmp-der { animation: cmp-entra-der 560ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .cmp-flujo, .cmp-izq, .cmp-der { animation: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .titulo-icono, .fila-icono { animation: none; }
+  .titulo-texto { animation: titulo-texto-fade 200ms ease both; }
+  @keyframes titulo-texto-fade { from { opacity: 0; } to { opacity: 1; } }
+}
 @media (prefers-reduced-motion: reduce) {
   .status-pill { animation: none; }
   .status-check { animation: none; }
